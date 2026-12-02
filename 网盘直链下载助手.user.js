@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name              FerryLink
 // @namespace         https://github.com/Wjavan/FerryLink
-// @version           1.7.0
+// @version           1.7.1
 // @author            Wjavan
 // @description       支持百度/阿里/天翼/迅雷/夸克/移动/城通/光鸭网盘直链下载。支持 HTTP/JSON-RPC/cURL，推送至 IDM/XDown/Aria2/BitComet/Motrix/终端。基于油小猴(youxiaohou.com)的网盘直链下载助手修改。
 // @copyright         © 2026 Wjavan
@@ -141,6 +141,8 @@
     //   aria2c Aria2c          命令行
     //   bc     BC              bc:// 调起本机客户端
     //   bc-rpc BC-RPC          BitComet 远程下载
+    // 链上声明的文件大小
+    const RE_SIZE_F = /[?&]f=(\d+)/;
     const PROTOCOLS = {
         browser:  [{ id: 'http',   name: 'HTTP 直链',     group: 'link', act: 'nav'  },
                    { id: 'transcode', name: '转码',      group: 'link', act: 'nav'  },
@@ -417,13 +419,19 @@
             if (!/^\/[^@\s]*(?:\?[^@\s]*)?$/.test(p)) return '路径应以 / 开头，且不含 @ 和空格';
             return '';
         },
+        _protocolsFor(id) {
+            return PROTOCOLS[id] || [];
+        },
+        _isXunleiShare() {
+            return pageNum === 'share' && /xunlei\.com/.test(location.host);
+        },
         // ── 默认下载器：记住一组选择，打开面板直接可用 ──────────────────
         defaultSelection() {
             const s = base._siteKey();
             const dl = base.getValue(`setting_default_downloader_${s}`) || '';
             const proto = base.getValue(`setting_default_protocol_${s}`) || '';
-            if (!dl || !PROTOCOLS[dl]) return null;
-            if (!PROTOCOLS[dl].some(p => p.id === proto)) return null;
+            if (!dl || !base._protocolsFor(dl).length) return null;
+            if (!base._protocolsFor(dl).some(p => p.id === proto)) return null;
             return { downloader: dl, protocol: proto };
         },
         setDefaultSelection(dl, proto) {
@@ -445,7 +453,7 @@
             const d = base.defaultSelection();
             if (!d) return '';
             const dl = DOWNLOADERS.find(x => x.id === d.downloader);
-            const p = (PROTOCOLS[d.downloader] || []).find(x => x.id === d.protocol);
+            const p = base._protocolsFor(d.downloader).find(x => x.id === d.protocol);
             return (dl ? dl.name : d.downloader) + ' · ' + (p ? p.name : d.protocol);
         },
         // 星标只做记号，含义靠文字，图标不抢对比度
@@ -470,11 +478,12 @@
         _applyDefaultSelection() {
             const d = base.defaultSelection();
             if (!d || downloadState.downloader) return false;   // 同页面内已选过就沿用
-            const protos = PROTOCOLS[d.downloader] || [];
+            const protos = base._protocolsFor(d.downloader);
             const pick = protos.find(p => p.id === d.protocol && base._protoUsable(p))
                 || protos.find(p => base._protoUsable(p));
+            if (!pick) return false;
             downloadState.downloader = d.downloader;
-            downloadState.protocol = pick ? pick.id : '';
+            downloadState.protocol = pick.id;
         },
         _rpcConfig() {
             const rpc = {
@@ -700,7 +709,7 @@
             value.forEach((v) => {
                 base.getValue(v.name) === undefined && base.setValue(v.name, v.value);
             });
-            if (base.getValue('setting_rpc_dir') === 'C:') base.setValue('setting_rpc_dir', '');   // 清掉旧默认值
+            if (base.getValue('setting_rpc_dir') === 'C:') base.setValue('setting_rpc_dir', '');
             Object.keys(SETTING_CHOICES).forEach((k) => {
                 base.getValue(k) === undefined && base.setValue(k, base.settingChoiceDefault(k));
             });
@@ -1096,7 +1105,7 @@
                 }
                 downloadState.downloader = id;
                 $(e.currentTarget).addClass('active');
-                const protos = PROTOCOLS[id];
+                const protos = base._protocolsFor(id);
                 if (oldProto && protos.some(p => p.id === oldProto)) {
                     downloadState.protocol = oldProto;
                 } else {
@@ -1180,7 +1189,25 @@
             $div.append($iframe);
             $('body').append($div);
         },
-        // 加速链用 filename 参数补齐文件名
+        // 窗口链指未转存或链上带 rg 窗口的链
+        _isWindowShareChain(link, restored) {
+            return this._isXunleiShare() && (!restored || /[?&]rg=[^&]/.test(link || ''));
+        },
+        // 按 rg 窗口与片尾估算可读字节
+        _readableBytes(link, total) {
+            const size = +total || 0;
+            if (!size || !link) return 0;
+            const m = RE_SIZE_F.exec(link);
+            const declared = m ? Number(m[1]) : size;
+            const rg = /[?&]rg=([^&]+)/.exec(link);   // rg= 空值等同无窗口
+            let head;
+            if (!rg) head = declared;
+            else {
+                const m = /^(\d+)-(\d+)$/.exec(rg[1]);
+                head = m ? Number(m[2]) + 1 : 10 * 1024 * 1024;
+            }
+            return Math.min(declared, head + 10 * 1024 * 1024);
+        },
         _withName(link, filename) {
             try {
                 if (!/^dl-c-[\w-]+\.drive\.quark\.cn$/i.test(new URL(link).hostname)) return link;
@@ -1190,7 +1217,7 @@
             if (!name) return link;
             return link + (link.indexOf('?') >= 0 ? '&' : '?') + 'filename=' + encodeURIComponent(name);
         },
-        async iframeDownload(link, filename) {
+        async iframeDownload(link, filename, onProgress, restored, altLink) {
             if (!/^https?:\/\//i.test(link)) {
                 base.panelNotice('提示：下载链接无效！', 'error');
                 return false;
@@ -1211,6 +1238,21 @@
                 return { ok: true };
             }
             link = base._withName(link, filename);
+            // 未转存视频可能为媒体流须落盘
+            if (base._isWindowShareChain(link, restored)) {
+                const name = base.fixFilename(filename || '') || 'download';
+                let r = await this._opfsDownload(link, name, onProgress);
+                if (r && r.ok) return r;
+                const reasons = [(r && r.why) || '未知原因'];
+                // 转码链被节点拒绝时改用原片候补
+                if (altLink && /^https?:\/\//.test(altLink) && altLink !== link) {
+                    r = await this._opfsDownload(altLink, name, onProgress);
+                    if (r && r.ok) return r;
+                    const why = (r && r.why) || '未知原因';
+                    if (!reasons.includes(why)) reasons.push(why);
+                }
+                return { ok: false, why: reasons.join('；') };
+            }
             this.createDownloadIframe();
             $('#downloadIframe').attr('src', link);
             return true;
@@ -1287,7 +1329,7 @@
                 setTimeout(() => { try { bridge.remove(); } catch (e) { } }, 60000);
             }
         },
-        async _opfsDownload(url, filename) {
+        async _opfsDownload(url, filename, onProgress) {
             let st = (typeof navigator !== 'undefined' && navigator.storage) || null;
             if (!st || typeof st.getDirectory !== 'function') {
                 return { ok: false, why: '浏览器不支持临时存储，改用 IDM 或复制链接' };
@@ -1299,17 +1341,66 @@
             } catch (e) {
                 return { ok: false, why: '临时存储不可用：' + ((e && e.message) || e) };
             }
+            let w = null, got = 0, total = 0;
             try {
-                let resp = await fetch(url);   // 签名在 URL 里，不用带 cookie
-                if (!resp.ok) throw new Error('HTTP ' + resp.status);
-                let w = await fh.createWritable();
-                let reader = resp.body.getReader();
-                for (;;) {
-                    let chunk = await reader.read();
-                    if (chunk.done) break;
-                    await w.write(chunk.value);
+                let last = 0, saw416 = false;
+                // 防止将部分响应误判为完整文件
+                const fm = RE_SIZE_F.exec(url);
+                const expect = /xunlei\.com/.test(url) && fm ? Number(fm[1]) : 0;
+                for (let round = 0; round < 64; round++) {
+                    let resp = await fetch(url, got > 0 ? { headers: { Range: 'bytes=' + got + '-' } } : undefined);
+                    if (resp.status === 416) { saw416 = true; break; }
+                    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                    if (!w) w = await fh.createWritable();
+                    let cr = resp.headers.get('content-range') || '';
+                    let m = /\/\s*(\d+)\s*$/.exec(cr);
+                    if (m) total = Number(m[1]);
+                    // 200 的 Content-Length 仅为本次响应长度 窗口链须以链上声明值为准
+                    else if (resp.status === 200) total = Math.max(Number(resp.headers.get('content-length') || 0), expect);
+                    if (!total) total = expect;
+                    // 防止续段错位写入
+                    if (got > 0) {
+                        if (resp.status === 200) {
+                            if (w) await w.close();
+                            return { ok: false, why: '服务端忽略续段请求 会重复写入' };
+                        }
+                        let at = /bytes\s+(\d+)-/i.exec(cr);
+                        // Content-Range 不可读时信任 206 响应
+                        if (at && Number(at[1]) !== got) {
+                            if (w) await w.close();
+                            return { ok: false, why: '续段起点不符 预期 ' + got + ' 实际 ' + at[1] };
+                        }
+                    }
+                    let reader = resp.body.getReader(), before = got;
+                    for (;;) {
+                        let chunk = await reader.read();
+                        if (chunk.done) break;
+                        got += chunk.value.length;
+                        await w.write(chunk.value);
+                        let now = Date.now();
+                        if (onProgress && now - last > 500) {
+                            last = now;
+                            onProgress(total > 0 ? Math.min(99, Math.floor(got * 100 / total)) : 0, got);
+                        }
+                    }
+                    if (got === before) break;
+                    if (!total) break;
+                    if (got >= total) break;
                 }
-                await w.close();
+                if (w) await w.close();
+                if (saw416) return {
+                    ok: false,
+                    why: got
+                        ? '只取到 ' + base.sizeFormat(got) + (total ? ' / ' + base.sizeFormat(total) : '') + '，剩余部分未取回'
+                        : '服务器拒绝读取（HTTP 416），该链接无法读取完整内容',
+                };
+                if (!got) return { ok: false, why: '链接没有返回任何内容' };
+                // 首段 200 的长度仅为本次响应长度
+                if (expect && got < expect && (!total || total < expect)) total = expect;
+                if (total > 0 && got < total) {
+                    return { ok: false, why: '只取到 ' + base.sizeFormat(got) + ' / ' + base.sizeFormat(total) + '，剩余部分未取回' };
+                }
+                if (onProgress) onProgress(100, got);
                 let file = await fh.getFile();
                 let a = document.createElement('a');
                 let objUrl = URL.createObjectURL(file);
@@ -1318,6 +1409,11 @@
                 setTimeout(() => URL.revokeObjectURL(objUrl), 60000);
                 return { ok: true };
             } catch (e) {
+                if (w) { try { await w.close(); } catch (e2) { } }
+                // 已收部分字节后失败须报实收字节数
+                if (got > 0) {
+                    return { ok: false, why: '只取到 ' + base.sizeFormat(got) + (total ? ' / ' + base.sizeFormat(total) : '') + '，剩余部分未取回' };
+                }
                 return { ok: false, why: (e && e.message) || '取回失败' };
             } finally {
                 // blob URL 还指着这个文件，等浏览器读完再删，大文件要几分钟
@@ -1375,12 +1471,13 @@
                 const gray = f.isFolder || !f.dlink || !/^https?:\/\//.test(f.dlink);
                 let reason = '';
                 if (f.isFolder) reason = '文件夹请进入后选择文件';
+                else if (f.errText && base._isXunleiShare()) reason = f.errText;
                 else if (!f.dlink) reason = '该文件未返回下载链接（可能已失效或被禁止下载）';
                 else if (!/^https?:\/\//.test(f.dlink)) reason = f.dlink;
                 const linkText = f.dlink && /^https?:\/\//.test(f.dlink) ? f.dlink : reason;
                 return `<div class="fl-dl-file-row${gray ? ' fl-dl-gray' : ''}" data-index="${i}">
                     <div class="fl-dl-file-name" title="${base.esc(f.filename)}">${base.esc(f.filename)}</div>
-                    <div class="fl-dl-file-size">${f.sizeStr || ''}</div>
+                    <div class="fl-dl-file-size"${f.originSize && f.originSize !== f.rawSize ? ` title="原始文件 ${base.sizeFormat(f.originSize)}"` : ''}>${f.sizeStr || ''}</div>
                     <div class="fl-dl-file-link" title="${base.esc(linkText)}">${base.esc(linkText)}</div>
                     <div class="fl-dl-file-status" data-status-index="${i}"></div>
                 </div>`;
@@ -1391,7 +1488,12 @@
                 return `<div class="fl-dl-chip${active}" data-type="downloader" data-id="${d.id}">${d.name}</div>`;
             }).join('');
 
-            const intro = '未选择下载器时展示全部协议，选择下载器后自动筛选可用协议。<br><b>直链带有效期，获取后请尽快使用。</b>';
+            const hasRestored = (files || []).some(f => f.restored);
+            const intro = base._isXunleiShare()
+                ? (hasRestored
+                    ? '已转存文件优先使用个人盘原片，其余小文件优先使用转码流，转码流画质低于原片。<br><b>直链带有效期，获取后请尽快使用。</b>'
+                    : '分享页的小文件优先使用转码流，转码流画质低于原片，原片作为备选。<br><b>直链带有效期，获取后请尽快使用。</b>')
+                : '未选择下载器时展示全部协议，选择下载器后自动筛选可用协议。<br><b>直链带有效期，获取后请尽快使用。</b>';
             const badCount = files.filter(f => f.isFolder || !f.dlink || !/^https?:\/\//.test(f.dlink)).length;
             const countLine = files.length === 0 ? '' : `<div class="fl-dl-file-count">共 ${files.length} 个文件${badCount ? '，' + badCount + ' 个不可操作' : ''}</div>`;
             const emptyHtml = files.length === 0 ? '<div class="fl-dl-empty"><svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6"/><path d="M9 17h4"/></svg><div class="fl-dl-empty-title">请先在页面中选择文件</div></div>' : `${countLine}<div class="fl-dl-files" id="fl-dl-files">${fileRows}</div>`;
@@ -1445,16 +1547,23 @@
             const $panel = $btn.closest('.fl-dl-panel');
             if ($panel[0] && $panel[0].__flBusy) return;
             if (!base.panelFiles || !base.panelFiles.length) { $btn.prop('disabled', true).text('请先在页面中选择文件'); return; }
+            if (base._isXunleiShare() && !base.panelFiles.some(f => f.dlink && /^https?:\/\//.test(f.dlink))) { $btn.prop('disabled', true).text('没有可下载的文件'); return; }
             if (!downloadState.downloader) { $btn.prop('disabled', true).text('请先选择下载器'); return; }
-            const protos = PROTOCOLS[downloadState.downloader];
+            const protos = base._protocolsFor(downloadState.downloader);
             if (!downloadState.protocol && protos.length === 1) {
                 downloadState.protocol = protos[0].id;
                 $('.fl-dl-chip[data-type="protocol"]').removeClass('active');
                 $(`.fl-dl-chip[data-type="protocol"][data-id="${downloadState.protocol}"]`).addClass('active');
             }
             if (!downloadState.protocol) { $btn.prop('disabled', true).text('请先选择下载协议'); return; }
-            // 无转码档时回落，别把无效选择留给用户
-            if (downloadState.protocol === 'transcode' && !base._hasMediaLink()) {
+            if (downloadState.protocol === 'transcode'
+                && (!base._hasMediaLink() || base._isXunleiShare())) {
+                downloadState.protocol = 'http';
+                $('.fl-dl-chip[data-type="protocol"]').removeClass('active');
+                $('.fl-dl-chip[data-type="protocol"][data-id="http"]').addClass('active');
+            }
+            // 隐藏 chip 不改变已选协议，须另行回落
+            if (downloadState.protocol === 'seg' && base._isXunleiShare()) {
                 downloadState.protocol = 'http';
                 $('.fl-dl-chip[data-type="protocol"]').removeClass('active');
                 $('.fl-dl-chip[data-type="protocol"][data-id="http"]').addClass('active');
@@ -1479,6 +1588,10 @@
             const isXunlei = /xunlei\.com/.test(String(location && location.host || ''));
             if (p.id === 'seg' && !isXunlei) return false;
             if (p.id === 'transcode' && (!isXunlei || !base._hasMediaLink())) return false;
+            // 分享页主链多为窗口链，分段下载将产生错位文件
+            if (base._isXunleiShare() && p.id === 'seg') return false;
+            // 取链阶段已替换为媒体流，此处保留仅重复请求同一窗口链
+            if (base._isXunleiShare() && p.id === 'transcode') return false;
             return true;
         },
         _protoChip(p) {
@@ -1494,7 +1607,7 @@
                         <div class="fl-dl-chips">${g.items.map(p => base._protoChip(p)).join('')}</div>
                     </div>`).join('');
             }
-            return PROTOCOLS[downloadState.downloader].map(p => base._protoChip(p)).filter(Boolean).join('');
+            return base._protocolsFor(downloadState.downloader).map(p => base._protoChip(p)).filter(Boolean).join('');
         },
         // 落选提示只在多选时给
         _paintLinkCells() {
@@ -1503,7 +1616,9 @@
             (base.panelFiles || []).forEach((f, i) => {
                 const url = (useMedia ? f.mediaLink : f.dlink) || '';
                 const ok = /^https?:\/\//.test(url);
-                const text = ok ? url : (f.isFolder ? '文件夹请进入后选择文件' : (missTip ? '该文件没有转码档' : (url || '该文件未返回下载链接（可能已失效或被禁止下载）')));
+                const reason = f.errText && base._isXunleiShare() ? f.errText : '';
+                const text = ok ? url : (f.isFolder ? '文件夹请进入后选择文件'
+                    : (reason || (missTip ? '该文件没有转码档' : (url || '该文件未返回下载链接（可能已失效或被禁止下载）'))));
                 const $row = $('.fl-dl-file-row[data-index="' + i + '"]');
                 $row.toggleClass('fl-dl-gray', !!f.isFolder || !ok);
                 $row.children('.fl-dl-file-link').text(text).attr('title', text);
@@ -1517,9 +1632,34 @@
             base._paintLinkCells();
             base._syncDefaultBtn();
         },
+        _shareBlocked(f) {
+            if (!f || f.isFolder) return false;
+            if (!f.dlink || !/^https?:\/\//.test(f.dlink)) return true;
+            const m = RE_SIZE_F.exec(f.dlink);
+            const total = m ? Number(m[1]) : (+f.rawSize || 0);
+            return total > 0 && base._readableBytes(f.dlink, total) < total;
+        },
+        async _showShareBlocked(files) {
+            const rows = files.map(f => {
+                const why = f.errText || (f.isFolder ? '文件夹请进入后选择文件'
+                    : '无法完整读取，保存到网盘后即可下载完整文件');
+                return '<div class="fl-cut-row"><span class="fl-cut-name" title="' + base.esc(f.filename) + '">' + base.esc(f.filename)
+                    + '<br><small>' + base.esc(why) + '</small></span>'
+                    + '<span class="fl-cut-size">' + base.sizeFormat(f.rawSize || 0) + '</span></div>';
+            }).join('');
+            await Swal.fire({
+                title: '下列文件无法完整下载',
+                html: '<div class="fl-cut-list">' + rows + '</div>',
+                width: 560,
+                customClass: { popup: 'fl-popup fl-cut-popup' },
+                confirmButtonText: '确认',
+                allowOutsideClick: false,
+                allowEscapeKey: false,
+            });
+        },
         async executeAction(files, adapter) {
             if (!downloadState.downloader || !downloadState.protocol) return;
-            const protos = PROTOCOLS[downloadState.downloader];
+            const protos = base._protocolsFor(downloadState.downloader);
             const proto = protos.find(p => p.id === downloadState.protocol);
             if (!proto) return;
             // 只换地址不换通道，执行器只认 dlink
@@ -1599,7 +1739,10 @@
                         base.panelNotice('已下载 ' + f.filename + '（' + base.sizeFormat(f.rawSize || 0) + '）', 'success', 5000);
                     } else { fail++; $st.html(MARK_NO); base.panelNotice('多链下载失败：' + r.why, 'error'); }
                 } else {
-                    const r = await base.iframeDownload(f.dlink, f.filename);
+                    const showBar = base._isWindowShareChain(f.dlink, f.restored);
+                    const bar = showBar ? base._paintBar($st, '下载中') : null;
+                    const r = await base.iframeDownload(f.dlink, f.filename, bar ? bar.paint : undefined, f.restored, f.altLink);
+                    if (bar) bar.done();
                     if (r === true || (r && r.ok)) { ok++; $st.html(MARK_OK); }
                     else { fail++; $st.html(MARK_NO); if (r && r.why) base.panelNotice('下载失败：' + r.why, 'error', 9000); }
                 }
@@ -1702,9 +1845,11 @@
                             ? (Number(cr[1]) === start && Number(cr[2]) === end && (cr[3] === '*' || Number(cr[3]) === total))
                             : (start === 0 && len === total);
                         if (r.status === 206 && len === want && at) {
-                            got[idx] = want; report(); finish({ ok: true, buf: r.response });
+                            got[idx] = len; report(); finish({ ok: true, buf: r.response });
+                        } else if (r.status === 206 && len !== want) {
+                            finish({ ok: false, why: '分块长度不符（实收 ' + len + '，预期 ' + want + '）' });
                         } else if (r.status === 206) {
-                            finish({ ok: false, why: '分块位置或长度不符（应为 ' + want + ' 字节）' });
+                            finish({ ok: false, why: '分块起点不符（' + (cr ? cr[1] : '?') + '，预期 ' + start + '）' });
                         } else if (r.status === 200 && start === 0 && want === total && len === total) {
                             got[idx] = want; report(); finish({ ok: true, buf: r.response });   // 200 只有单块文件能证偏移
                         } else if (r.status === 200) {
@@ -1717,9 +1862,13 @@
             });
             return (async () => {
                 if (!total) return { ok: false, why: '取不到文件大小' };
+                const dm = RE_SIZE_F.exec(f.dlink || '');
+                const declared = dm ? Number(dm[1]) : total;
+                const cut = base._readableBytes(f.dlink, declared);
+                if (cut > 0 && cut < declared) return { ok: false, why: '这条链只放出 ' + base.sizeFormat(cut) + '，无法下载，请改用 HTTP 直链' };
                 const chunks = [];
                 for (let off = 0; off < total; off += CHUNK) {
-                    chunks.push({ start: off, end: Math.min(off + CHUNK - 1, total - 1) });
+                    chunks.push({ start: off, end: Math.min(off + CHUNK, total) - 1 });
                 }
                 let next = 0, fail = 0;
                 const watchdog = setInterval(() => {
@@ -1805,7 +1954,7 @@
                 let ok = 0, fail = 0;
                 for (let f of files) {
                     const $cell = $scope.find('.fl-dl-file-status[data-status-index="' + f._idx + '"]');
-                    base._lastNotice = '';   // 避免串原因
+                    base._lastNotice = '';
                     const r = await adapter.sendLinkToRPC(f.filename, f.dlink);
                     if (r === 'success') { ok++; $cell.html(MARK_OK); }
                     else { fail++; $cell.html(MARK_NO); base._markFailWithReason($cell, base._lastNotice); }
@@ -2033,7 +2182,7 @@
                 ];
                 // 信封格式没文档，从左往右读
                 const data = `MSG#${seq}#13#1#10241:${seq + 1000}:0:${time}:0:1:2:${filesize || 0}:0,${fields.join(',')};`;
-                
+
                 const raw = await new Promise((resolve) => {
                     GM_xmlhttpRequest({
                         method: "POST", url, data,
@@ -2075,7 +2224,7 @@
                         ok = false;   // 回调抛错说明没挂上，下一轮再试
                         console.warn('[FerryLink] 挂载回调出错，稍后重试：', e && e.message);
                     }
-                    if (ok) return;   // 挂上了就收工
+                    if (ok) return;
                 }
                 setTimeout(checkElement, checkInterval);
                 if (!warned && !document.querySelector('.fl-button') && Date.now() - startAt > warnAfter) {
@@ -2195,6 +2344,12 @@
             .fl-dl-intro { background: #2a2b2c; border: 1px solid #343536; color: #a8abb0; }
             .fl-dl-intro b { color: #e8eaed; }
             .fl-dl-error { color: #e06c75; }
+            .fl-cut-row { border-bottom-color: rgb(255 255 255 / 8%); }
+            .fl-cut-size { color: #8b8e93; }
+            .fl-cut-list { background: #2b2c2e; border-color: rgb(255 255 255 / 7%); }
+            .fl-cut-list::-webkit-scrollbar-thumb { background: rgb(255 255 255 / 18%); }
+            .fl-cut-list::-webkit-scrollbar-thumb:hover { background: rgb(255 255 255 / 32%); }
+
             .fl-dl-retry { background: #2a2b2c; border-color: ${color}; color: ${color}; }
             .fl-dl-retry:hover { background: ${color}22; }
             .swal2-popup, .swal2-title, .swal2-html-container { color: #e8eaed; }
@@ -2211,6 +2366,33 @@
             /* 面板外的弹窗用 16px 基准，面板本体 12px */
             .swal2-popup { font-size: 16px !important; }
             .fl-popup { font-size: 12.5px !important; border-radius: 6px !important; box-shadow: 0 1px 2px rgb(28 28 32 / 4%), 0 6px 16px rgb(28 28 32 / 8%) !important; }
+            .fl-cut-popup .swal2-html-container { text-align: left; }
+            .fl-cut-list { margin: 0; padding: 6px 13px; border-radius: 12px; border: 1px solid rgb(0 0 0 / 5%); background: #f5f6f7; max-height: 214px; overflow-y: auto; overscroll-behavior: contain; }
+            .fl-cut-list::-webkit-scrollbar { width: 9px; }
+            .fl-cut-list::-webkit-scrollbar-button { display: none; height: 0; }
+            .fl-cut-list::-webkit-scrollbar-track { background: transparent; }
+            .fl-cut-list::-webkit-scrollbar-thumb { border-radius: 99px; background: rgb(0 0 0 / 18%); }
+            .fl-cut-list::-webkit-scrollbar-thumb:hover { background: rgb(0 0 0 / 30%); }
+            .fl-cut-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px solid rgb(0 0 0 / 6%); }
+            .fl-cut-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+            .fl-cut-size { flex: 0 0 auto; color: #6b7078; font-variant-numeric: tabular-nums; }
+            .fl-cut-row:last-child { border-bottom: 0; }
+            .fl-cut-popup { padding-bottom: 20px !important; }
+            .fl-cut-popup .swal2-header { align-items: center; padding: 0; }
+            .fl-cut-popup .swal2-title { font-size: 17px; font-weight: 600; letter-spacing: -0.01em; text-align: center; margin: 0 0 6px; }
+            .fl-cut-popup .swal2-actions { margin-top: 20px; }
+            .fl-cut-popup .swal2-actions .swal2-confirm {
+                min-width: 150px; min-height: 38px; padding: 8px 22px;
+                border: 0; border-radius: 8px;
+                background: ${color}; color: #fff;
+                font-size: 14.5px; font-weight: 500; letter-spacing: 0;
+                box-shadow: none;
+                transition: opacity 180ms, background-color 180ms;
+            }
+            .fl-cut-popup .swal2-actions .swal2-confirm:hover { opacity: 0.9; }
+            .fl-cut-popup .swal2-actions .swal2-confirm:active { opacity: 0.82; }
+            .fl-cut-popup .swal2-actions .swal2-confirm:focus { box-shadow: none; outline: 2px solid ${color}; outline-offset: 2px; }
+            .fl-cut-popup .swal2-actions .swal2-confirm:focus:not(:focus-visible) { outline: none; }
             .fl-popup a { color: ${color} !important; }
             .tag-danger { color: #cc3235; margin: 0 5px; }
             .ali-button { display: inline-flex; align-items: center; justify-content: center; border: 0 solid transparent; border-radius: 5px; white-space: nowrap; flex-shrink: 0; font-size: 14px; line-height: 1.5; outline: 0; touch-action: manipulation; transition: background .3s ease; color: #fff; background: #637dff; margin-left: 20px; padding: 0 12px; position: relative; cursor: pointer; height: 32px; min-height: 32px; }
@@ -2220,6 +2402,16 @@
             .xunlei-button i { line-height: 36px; padding-left: 2px; }
             .xunlei-button:hover { background: #619bff; }
             .xunlei-button:focus-visible { outline: 2px solid #3f85ff; outline-offset: 2px; }
+            /* 分享页按钮：几何与字体镜像站点按钮，只管状态色 */
+            .fl-share-btn { background: var(--fl-share-bg, #3f85ff); color: #fff; cursor: pointer; flex-shrink: 0; transition: background-color .2s ease, color .2s ease; }
+            .fl-share-btn:hover { background: #619bff; }
+            .fl-share-btn:active { background: #2f75f0; }
+            .fl-share-btn:focus-visible { outline: 2px solid #3f85ff; outline-offset: 2px; }
+            /* 未选中只暗图标，底色与文字不动 */
+            .fl-share-btn i { color: inherit; }
+            .fl-share-btn .text { color: #fff; }
+            .fl-share-btn.is-disabled { color: rgba(255, 255, 255, 0.4); cursor: not-allowed; background: var(--fl-share-bg, #3f85ff); }
+            .fl-share-btn.is-disabled:hover, .fl-share-btn.is-disabled:active { background: var(--fl-share-bg, #3f85ff); }
             .tianyi-button { display: inline-flex; align-items: center; justify-content: center; margin-right: 12px; padding: 0 12px; border-radius: 2px; color: #fff; font-size: 12px; border: 1px solid #0073e3; background: #2b89ea; cursor: pointer; position: relative; min-height: 30px; line-height: 28px; transition: background .3s ease; width: auto; white-space: nowrap; text-align: center; }
             .tianyi-button:hover { border-color: #1874d3; background: #3699ff; }
             .tianyi-button:focus-visible { outline: 2px solid #2b89ea; outline-offset: 2px; }
@@ -2428,6 +2620,7 @@
         },
         xunlei: {
             pcs: {"0": "https://api-pan.xunlei.com/drive/v1/files/"},
+            share: "https://api-pan.xunlei.com/drive/v1/share/file_info",
             btn: {"home": ".FileMenu__menus--HFKwO"},
             api: {0: "API 下载", 1: ''},
             aria: {0: "Aria 下载", 1: ''},
@@ -3481,6 +3674,8 @@
             return encodeURIComponent(`${terminal !== 'wp' ? 'curl' : 'curl.exe'} -L -C - "${link}" -o "${filename}"${cookieStr} -H "User-Agent: ${navigator.userAgent}"`);
         },
         addPageListener() {
+            if (this.__flListening) return;
+            this.__flListening = true;
             doc.on('click', '.fl-button', async (e) => {
                 if ($(e.target).closest('.g-button-menu, .menu').length) return;
                 base.loading();
@@ -3500,17 +3695,64 @@
         },
         addButton() {
             if (!pageNum) return;
-            let $toolWrap;
-            let $button = $(`<div class="xunlei-button fl-button"><i class="xlpfont xlp-download"></i><span style="font-size: 13px; margin-left: 0; line-height: 13px;">下载助手</span></div>`);
-            if (pageNum === 'home') {
+            if (pageNum === 'share') {
                 this._smartListen(() => {
-                    let container = this._findHomeContainer();
-                    if (container && $('.fl-button').length === 0) {
-                        $(container).prepend($button);
+                    let $save = $('.saveToCloud').first();
+                    if (!$save.length) return;
+                    let btn = document.querySelector('.fl-share-btn');
+                    if (!btn) {
+                        btn = this._cloneShareButton($save);
+                        $save[0].before(btn);
                     }
+                    if (btn.__flSave !== $save[0]) this._bindShareState($save[0], btn);
                 });
+                this.addPageListener();
+                return;
             }
+            let $button = $(`<div class="xunlei-button fl-button"><i class="xlpfont xlp-download"></i><span style="font-size: 13px; margin-left: 0; line-height: 13px;">下载助手</span></div>`);
+            this._smartListen(() => {
+                let container = this._findHomeContainer();
+                if (container && $('.fl-button').length === 0) {
+                    $(container).prepend($button);
+                }
+            });
             this.addPageListener();
+        },
+        _cloneShareButton($save) {
+            let src = $save[0];
+            let btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'fl-button fl-share-btn';
+            this._mirrorStyle(src, btn, ['alignItems', 'justifyContent', 'gap', 'height', 'minHeight', 'padding', 'borderRadius', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'border', 'boxShadow', 'fontFamily', 'whiteSpace', 'boxSizing', 'transition']);
+            let icon = document.createElement('i');
+            icon.className = 'xlpfont xlp-download';
+            let text = document.createElement('span');
+            text.className = 'text';
+            text.textContent = '下载助手';
+            btn.appendChild(icon);
+            btn.appendChild(text);
+            this._mirrorStyle(src.querySelector('i'), icon, ['fontSize', 'lineHeight', 'padding', 'margin']);
+            this._mirrorStyle(src.querySelector('.text'), text, ['fontSize', 'lineHeight', 'fontFamily', 'fontWeight', 'letterSpacing', 'padding', 'margin']);
+            let bg = getComputedStyle(src).backgroundColor;
+            if (bg && bg !== 'rgba(0, 0, 0, 0)') btn.style.setProperty('--fl-share-bg', bg);
+            return btn;
+        },
+        _bindShareState(saveEl, btn) {
+            btn.__flSave = saveEl;
+            let apply = () => {
+                let off = !!(saveEl.disabled || saveEl.classList.contains('is-disabled'));
+                btn.classList.toggle('is-disabled', off);
+                btn.disabled = off;
+            };
+            apply();
+            if (btn.__flObs) btn.__flObs.disconnect();
+            btn.__flObs = new MutationObserver(apply);
+            btn.__flObs.observe(saveEl, { attributes: true, attributeFilter: ['class', 'disabled'] });
+        },
+        _mirrorStyle(from, to, props) {
+            if (!from || !to) return;
+            let cs = getComputedStyle(from);
+            props.forEach(p => { let v = cs[p]; if (v) to.style[p] = v; });
         },
         _smartListen(callback) {
             const checkInterval = 500;
@@ -3593,6 +3835,7 @@
                 if (res.web_content_link) {
                     let mediaLink = '';
                     if (Array.isArray(res.medias) && res.medias.length > 0) {
+                        // 优先非原始画质，否则取第一条
                         let media = res.medias.find(m => m && m.link && m.link.url && m.media_name !== '原始画质') || res.medias[0];
                         if (media && media.link && media.link.url) {
                             mediaLink = media.link.url;
@@ -3621,12 +3864,115 @@
                 };
             }
         },
+        _shareContext() {
+            let match = /^\/s\/([\w-]+)/.exec(location.pathname) || [];
+            let passToken = '';
+            try {
+                let el = document.querySelector('#__nuxt'), vm = null;
+                let walk = (n) => { if (!n || vm) return; if (n.$store) { vm = n; return; } (n.$children || []).forEach(walk); };
+                walk(el && el.__vue__);
+                passToken = (vm && vm.$store.state.share.shareInfo.passCodeToken) || '';
+            } catch (e) {}
+            return { id: match[1] || '', passToken };
+        },
+        async getShareUrlByOnce(item, index, token, share) {
+            let headers = {
+                'content-type': 'application/json',
+                'x-device-id': token.deviceid,
+            };
+            if (token.credentials && token.credentials.access_token) {
+                headers['Authorization'] = `${token.credentials.token_type || 'Bearer'} ${token.credentials.access_token}`;
+            }
+            if (token.captcha && token.captcha.token) {
+                headers['x-captcha-token'] = token.captcha.token;
+            }
+            // 已转存文件取原片副本
+            let dst = (item.params || {}).dst_file_id;
+            let own = null, ownErr = '';
+            const ownResult = () => ({
+                index, downloadUrl: own.link, restored: true,
+                filename: own.name || item.name || '', streamSize: own.size,
+            });
+            if (dst) {
+                try {
+                    let rec = await base.get(panInfo.pcs['0'] + dst, headers);
+                    let ownLink = rec && (rec.web_content_link ||
+                        (rec.links && rec.links['application/octet-stream'] && rec.links['application/octet-stream'].url));
+                    if (ownLink && /^https?:\/\//.test(ownLink)) {
+                        own = { link: ownLink, name: rec.name || '', size: Number(rec.size || 0) };
+                    }
+                } catch (e) { ownErr = (e && e.message) || ''; }
+            }
+            let query = `share_id=${share.id}&file_id=${item.id}&pass_code_token=${encodeURIComponent(share.passToken)}`;
+            let res;
+            try {
+                res = await base.get(`${panInfo.share}?${query}`, headers);
+            } catch (e) {
+                if (own) return ownResult();
+                return { index, downloadUrl: '分享取链失败：' + ((e && e.message) || '网络异常，请重试') };
+            }
+            if (!res || res.error) {
+                if (own) return ownResult();
+                if (res && res.error === 'captcha_invalid') return { index, downloadUrl: '验证码已失效，请刷新页面后重试' };
+                return { index, downloadUrl: '分享取链失败：' + ((res && (res.error_description || res.error)) || '未知错误') };
+            }
+            let info = res.file_info || {};
+            let medias = (info.medias || []).filter(m => m && m.link && m.link.url);
+            if (!medias.length) {
+                if (own) return ownResult();
+                const tail = ownErr ? '（原片取链失败：' + ownErr + '）' : '';
+                if (typeof res !== 'object' || !res) return { index, downloadUrl: '分享取链失败：服务端未返回有效数据' + tail };
+                return { index, downloadUrl: '分享页只提供转码视频，原文件需保存到云盘' + tail };
+            }
+            medias.sort((a, b) => {
+                let av = a.video || {}, bv = b.video || {};
+                return ((bv.height || 0) - (av.height || 0)) || ((bv.bit_rate || 0) - (av.bit_rate || 0));
+            });
+            let isOrigin = (m) => m.is_origin || /[?&]spr=flow(?:&|$)/.test(m.link.url || '');
+            let transMedia = medias.find(m => !isOrigin(m));
+            let originMedia = medias.find(isOrigin);
+            let media = transMedia || medias[0];
+            let filename = info.name || item.name || '';
+            const fm = RE_SIZE_F.exec(media.link.url || '');
+            let trans = {
+                url: media.link.url, filename,
+                streamSize: fm ? Number(fm[1]) : Number(media.file_size || 0),
+            };
+            if (own) {
+                return {
+                    index, downloadUrl: own.link, restored: true, mediaLink: trans.url,
+                    filename: own.name || item.name || '', streamSize: own.size,
+                    altLink: originMedia ? originMedia.link.url : '',
+                };
+            }
+            // 转码完整时优先，否则取原片
+            let preferred = trans;
+            let alternate = null;
+            if (originMedia) {
+                const ofm = RE_SIZE_F.exec(originMedia.link.url || '');
+                let origin = {
+                    url: originMedia.link.url, filename,
+                    streamSize: ofm ? Number(ofm[1]) : Number(originMedia.file_size || info.size || 0),
+                };
+                let transFull = trans.streamSize > 0
+                    && base._readableBytes(trans.url, trans.streamSize) >= trans.streamSize;
+                if (dst || !transFull) preferred = origin;
+                alternate = preferred === trans ? origin : trans;
+            }
+            const pfm = RE_SIZE_F.exec(preferred.url || '');
+            return {
+                index, downloadUrl: preferred.url, mediaLink: trans.url, filename,
+                size: Number(info.size || 0),
+                streamSize: pfm ? Number(pfm[1]) : preferred.streamSize,
+                altLink: alternate ? alternate.url : '',
+            };
+        },
         async getPCSLink() {
                     selectedFiles = this.getSelectedList();
                     if (selectedFiles.length === 0) {
                         Swal.close(); return base.renderDownloadPanel([], this);
                     }
-                    if (this.isOnlyFolder()) {
+                    if (this.isOnlyFolder() && pageNum !== 'share') {
                         Swal.close(); return message.error('提示：请打开文件夹后勾选文件！');
                     }
             if (pageNum === 'home') {
@@ -3643,34 +3989,61 @@
                     selectedFiles[val.index].downloadUrl = val.downloadUrl;
                     if (val.mediaLink) selectedFiles[val.index].mediaLink = val.mediaLink;
                 });
-            } else {
-                let dialog = await Swal.fire({
-                    toast: true,
-                    icon: 'info',
-                    title: `提示：请将文件<span class="tag-danger">[保存到网盘]</span>后前往<span class="tag-danger">[我的网盘]</span>中下载！`,
-                    showConfirmButton: true,
-                    confirmButtonText: '点击保存',
-                    position: 'top',
-                });
-                if (dialog.isConfirmed) {
-                    let save = document.querySelector('.saveToCloud');
-                    save && save.click();
-                    return;
+            } else if (pageNum === 'share') {
+                let token = this.getToken();
+                let share = this._shareContext();
+                if (!share.id) return message.error('提示：未能识别分享 ID，请刷新页面后重试');
+                if (!token.credentials || !token.credentials.access_token) {
+                    return message.error('提示：登录凭证获取失败，请先登录网盘后刷新页面！');
                 }
+                let folders = selectedFiles.filter(v => v.kind === 'drive#folder')
+                    .map(v => ({
+                        filename: v.name || '', rawSize: +v.size || 0,
+                        sizeStr: base.sizeFormat(+v.size || 0), dlink: '',
+                        errText: '文件夹请进入后选择文件', isFolder: true, raw: v,
+                    }));
+                let indexes = selectedFiles.map((v, i) => (v.kind === 'drive#file' ? i : -1)).filter(i => i > -1);
+                let list = indexes.map(i => this.getShareUrlByOnce(selectedFiles[i], i, token, share));
+                const got = await Promise.all(list);
+                got.forEach(val => {
+                    selectedFiles[val.index].downloadUrl = val.downloadUrl;
+                    if (val.filename) selectedFiles[val.index].name = val.filename;
+                    if (val.streamSize) selectedFiles[val.index].streamSize = val.streamSize;
+                    if (val.size) selectedFiles[val.index].originSize = val.size;
+                    if (val.restored) selectedFiles[val.index].restored = true;
+                    if (val.mediaLink) selectedFiles[val.index].mediaLink = val.mediaLink;
+                    if (val.altLink) selectedFiles[val.index].altLink = val.altLink;
+                });
+                selectedFiles = indexes.map(i => selectedFiles[i]);
+                let files = this.normalizeList(selectedFiles);
+                let blocked = folders.concat(files.filter(f => base._shareBlocked(f)));
+                if (blocked.length) await base._showShareBlocked(blocked);
+                // 文件夹留在面板由用户自行移除
+                files = files.concat(folders);
+                base.renderDownloadPanel(files, this);
+                return;
             }
             let files = this.normalizeList(selectedFiles);
             base.renderDownloadPanel(files, this);
         },
         normalizeList(list) {
-            return list.map(v => ({
-                filename: v.name || '',
-                sizeStr: base.sizeFormat(+v.size),
-                rawSize: +v.size || 0,
-                dlink: v.downloadUrl && /^https?:\/\//.test(v.downloadUrl) ? v.downloadUrl : '',
-                mediaLink: v.mediaLink && /^https?:\/\//.test(v.mediaLink) ? v.mediaLink : '',
-                isFolder: v.kind === 'drive#folder',
-                raw: v,
-            }));
+            return list.map(v => {
+                const size = Number(v.streamSize) || +v.size || 0;
+                const usable = v.downloadUrl && /^https?:\/\//.test(v.downloadUrl);
+                return {
+                    filename: v.name || '',
+                    sizeStr: base.sizeFormat(size),
+                    rawSize: size,
+                    originSize: Number(v.originSize) || 0,
+                    restored: !!v.restored,
+                    dlink: usable ? v.downloadUrl : '',
+                    errText: usable ? '' : (v.downloadUrl || '获取下载地址失败，请刷新重试！'),
+                    mediaLink: v.mediaLink && /^https?:\/\//.test(v.mediaLink) ? v.mediaLink : '',
+                    altLink: v.altLink && /^https?:\/\//.test(v.altLink) ? v.altLink : '',
+                    isFolder: v.kind === 'drive#folder',
+                    raw: v,
+                };
+            });
         },
         async sendLinkToRPC(filename, link) {
             let rpc = base._rpcConfig();
@@ -3759,6 +4132,7 @@
         detectPage() {
             let path = location.pathname;
             if (/^\/$/.test(path)) return 'home';
+            if (/^\/s\//.test(path)) return 'share';
             return '';
         },
         isOnlyFolder() {
@@ -3776,6 +4150,14 @@
             this.addButton();
             base.createTip();
             base.registerMenuCommand();
+            // 路由互切时须重判页型
+            window.addEventListener('popstate', () => {
+                const now = this.detectPage();
+                if (now === pageNum) return;
+                pageNum = now;
+                $('.fl-button').remove();
+                this.addButton();
+            });
         }
     };
     let quark = {
