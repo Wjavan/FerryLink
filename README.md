@@ -87,7 +87,6 @@
 | Edge | [Edge 扩展](https://microsoftedge.microsoft.com/addons/detail/tampermonkey/iikmkjmpaadaobahmlepeloendndfphd) | [Edge 扩展](https://microsoftedge.microsoft.com/addons/detail/scriptcat/liilgpjgabokdklappibcjfablkpcekh) |
 | Firefox | [附加组件](https://addons.mozilla.org/firefox/addon/tampermonkey/) | [附加组件](https://addons.mozilla.org/zh-CN/firefox/addon/scriptcat/) |
 
-
 ### 2. 安装脚本
 
 **方法一：直接安装（推荐）**
