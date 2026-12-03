@@ -576,11 +576,25 @@
                                         if (res.status >= 400) {
                                             const body = res.response || res.responseText || '';
                                             let msg = 'HTTP ' + res.status;
-                                            try {
-                                                const parsed = JSON.parse(body);
+                                            let detail = '';
+                                            // JSON 响应已解析为对象，避免二次解析
+                                            let parsed = null;
+                                            if (base.isType(body) === 'object') {
+                                                parsed = body;
+                                            } else {
+                                                try {
+                                                    parsed = JSON.parse(body);
+                                                } catch (e) { /* non-JSON error body */ }
+                                            }
+                                            if (parsed) {
                                                 msg = parsed.message || parsed.msg || parsed.code || msg;
-                                            } catch (e) { /* non-JSON error body */ }
-                                            reject(new Error(msg));
+                                                // 提取错误详情用于配置页诊断
+                                                detail = String((parsed.error && parsed.error.message)
+                                                    || parsed.message || parsed.msg || parsed.code || '');
+                                            }
+                                            const err = new Error(msg);
+                                            err.detail = detail;
+                                            reject(err);
                                             return;
                                         }
                                         resolve(res.response || res.responseText);
@@ -1028,10 +1042,15 @@
             try {
                 const res = await base.post(url, { id: Date.now(), jsonrpc: '2.0', method: 'aria2.getVersion', params: [`token:${token || ''}`] });
                 const v = res && res.result && res.result.version;
-                if (v) base.panelNotice('连接成功，aria2 版本 ' + v, 'success');
+                if (v) base.panelNotice('连接成功！aria2 版本：' + v, 'success');
                 else base.panelNotice('Aria2 拒绝请求：' + ((res && res.error && res.error.message) || '未知错误（请检查密钥与路径）'), 'error');
             } catch (e) {
-                base.panelNotice('无法连接 RPC（' + domain + ':' + port + '）' + (e && e.message ? '：' + e.message : '') + '，请确认下载器已启动且 RPC 服务已开启', 'error');
+                const why = (e && e.detail) || '';
+                if (/unauthorized/i.test(why)) {
+                    base.panelNotice('RPC密钥有误：请检查「Aria 配置」中的 RPC 密钥', 'error');
+                    return;
+                }
+                base.panelNotice('无法连接 RPC（' + domain + ':' + port + '）' + (why ? '：' + why : '') + '，请确认下载器已启动且 RPC 服务已开启', 'error');
             }
         },
         async testBitcometConnection(silent) {
