@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name              FerryLink
 // @namespace         https://github.com/Wjavan/FerryLink
-// @version           1.7.1
+// @version           1.7.2
 // @author            Wjavan
-// @description       支持百度/阿里/天翼/迅雷/夸克/移动/城通/光鸭网盘直链下载。支持 HTTP/JSON-RPC/cURL，推送至 IDM/XDown/Aria2/BitComet/Motrix/终端。基于油小猴(youxiaohou.com)的网盘直链下载助手修改。
+// @description       支持百度/阿里/天翼/迅雷/夸克/移动/城通/光鸭网盘直链下载。支持 HTTP/JSON-RPC/cURL，推送至 IDM/XDM/XDown/Aria2/BitComet/Motrix/终端。基于油小猴(youxiaohou.com)的网盘直链下载助手修改。
 // @copyright         © 2026 Wjavan
 // @license           GPL-3.0-or-later
 // @compatible        Chrome
@@ -71,7 +71,7 @@
 // ==/UserScript==
 (function () {
     'use strict';
-    // 库没拉下来脚本就挂，先探缺哪个
+    // 依赖库加载失败会导致脚本中断，先检测缺失项
     if (typeof $ === 'undefined' || typeof Swal === 'undefined') {
         const missing = [typeof $ === 'undefined' ? 'jQuery' : null,
                          typeof Swal === 'undefined' ? 'SweetAlert2' : null]
@@ -82,7 +82,7 @@
         }));
         return;
     }
-    // 列表参数只有页面知道，记下它发的那条请求
+    // 列表参数仅页面可知，记录其发出的请求
     const driveHdrs = {};          // 城通给的下载地址常配一组头，按 URL 存
     const BTN_ICON = '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 3v9"></path><path d="M5 8l4 4 4-4"></path><path d="M3 12v3a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-3"></path></svg>';
     const ROW_BUTTON = '<div class="ctfile-button ctfile-button-peer fl-button" title="下载助手">' + BTN_ICON + '下载助手</div>';
@@ -124,6 +124,7 @@
     const DOWNLOADERS = [
         { id: 'browser',  name: '浏览器'   },
         { id: 'idm',      name: 'IDM'      },
+        { id: 'xdm',      name: 'XDM'      },
         { id: 'aria2',    name: 'Aria2'    },
         { id: 'motrix',   name: 'Motrix'   },
         { id: 'xdown',    name: 'XDown'    },
@@ -131,10 +132,11 @@
         { id: 'term',     name: '终端'     },
     ];
 
-    // act：nav 隐藏 iframe，push 推本机接口，copy 复制
-    // id 是分派键，改名会断执行器，别动
+    // act：nav 隐藏 iframe，push 推送至本机接口，copy 复制
+    // id 为分派键，改名会导致执行器失效，请勿修改
     //   http   HTTP 直链       直链下载
     //   idm    本地 HTTP API   IDM 内置接口 1001
+    //   xdm    本地 HTTP API   XDM 本机接口
     //   transcode 转码        备用视频链路，直链不可用或过慢时可选
     //   rpc    JSON-RPC        aria2/Motrix 的 6800 端口
     //   curl   cURL            命令行
@@ -148,6 +150,7 @@
                    { id: 'transcode', name: '转码',      group: 'link', act: 'nav'  },
                    { id: 'seg',    name: '多链下载',    group: 'link', act: 'nav'  }],
         idm:      [{ id: 'idm',    name: '本地 HTTP API', group: 'api',  act: 'push' }],
+        xdm:      [{ id: 'xdm',    name: '本地 HTTP API', group: 'api',  act: 'push' }],
         aria2:    [{ id: 'aria2c', name: 'Aria2c',         group: 'cli',  act: 'copy' },
                    { id: 'rpc',    name: 'JSON-RPC',      group: 'api',  act: 'push' }],
         motrix:   [{ id: 'aria2c', name: 'Aria2c',         group: 'cli',  act: 'copy' },
@@ -159,7 +162,7 @@
                    { id: 'aria2c', name: 'Aria2c',        group: 'cli',  act: 'copy' }],
     };
 
-    // 四族：直接 GET / 推本机接口 / 生成命令行 / 调 URI
+    // 四类：直接 GET、推送至本机接口、生成命令行、调用 URI
     const PROTO_GROUPS = [
         { id: 'link', label: '直链下载' },
         { id: 'api',  label: 'HTTP 接口推送' },
@@ -170,6 +173,7 @@
         http:   '浏览器直接请求直链下载',
         transcode: '备用视频链路；直链不可用或过慢时可选',
         idm:    '通过 IDM 本地 HTTP 接口（127.0.0.1:1001）推送任务，需 IDM 已启动且浏览器扩展已注册 client',
+        xdm:    '推送至 XDM 本机接口（127.0.0.1:8597），无需浏览器扩展，未运行时自动调起',
         rpc:    '通过 Aria2/Motrix 的 JSON-RPC 接口（HTTP 6800 端口）推送任务，需已开启 RPC',
         curl:   '生成 curl 命令行，适合 Linux/macOS 终端',
         aria2c: '生成 aria2c 命令行，适合终端或脚本',
@@ -177,7 +181,7 @@
         'bc-rpc': '点击开始下载后先探测 BitComet 远程下载：可用则直接推送（无浏览器弹框）；不可用则自动改用 bc:// 调起本机 BitComet 客户端',
         seg:    '多路并发分段取回再合并存盘，单连接被限速时能叠加带宽；节点过慢会自动停手',
     };
-    const PROTO_ORDER = ['http', 'transcode', 'seg', 'idm', 'rpc', 'curl', 'aria2c', 'bc', 'bc-rpc'];
+    const PROTO_ORDER = ['http', 'transcode', 'seg', 'idm', 'xdm', 'rpc', 'curl', 'aria2c', 'bc', 'bc-rpc'];
     const ALL_PROTOCOLS = PROTO_GROUPS.map(g => {
         const seen = {};
         Object.keys(PROTOCOLS).forEach(dl => PROTOCOLS[dl].forEach(p => {
@@ -259,7 +263,7 @@
         getValue(name) {
             return GM_getValue(name);
         },
-        // 选项不对就按默认值用，不改存储
+        // 选项无效时采用默认值，不修改存储
         settingChoice(key) {
             const spec = SETTING_CHOICES[key];
             const raw = base.getValue(key);
@@ -269,9 +273,9 @@
                 const hit = spec.list.find(v => v.toLowerCase() === s);
                 return hit || base.settingChoiceDefault(key);
             }
-            // 数组型设置目前只有 IDM 编号，id 只收正整数
+            // 数组型设置目前仅有 IDM 编号，id 仅接受正整数
             const ok = Array.isArray(raw) && raw.length > 0 && raw.every(i => i && typeof i === 'object' && base._idmIdNorm(i.id) !== '');
-            // 旧值可能带空格、前导零或是数字型，取用时统一成规范后的字符串
+            // 旧值可能含空格、前导零或为数字型，取用时统一规范为字符串
             return ok ? raw.map(i => ({ ...i, id: base._idmIdNorm(i.id) })) : base.settingChoiceDefault(key);
         },
         settingChoiceLabel(key) {
@@ -302,7 +306,7 @@
                 if (legacy !== null && legacy !== undefined) {
                     GM_setValue(key, legacy);
                     v = legacy;
-                    // 只删刚搬走的那一份，站点换了新值就留着
+                    // 仅删除迁移前的旧值，站点已写入新值则保留
                     try { if (localStorage.getItem(key) === legacy) localStorage.removeItem(key); } catch (e) { /* storage unavailable */ }
                 }
             }
@@ -323,7 +327,7 @@
                     { grant_type: 'refresh_token', refresh_token: tk.refresh_token },
                     { 'content-type': 'application/json;charset=utf-8' }
                 );
-                // 秒数会被当成年份，超出一天就按 2 小时算
+                // 秒数会被解析为年份，超过一天按 2 小时处理
                 let expAt = Date.parse(res.expire_time || '');
                 if (!(expAt > now && expAt < now + 86400000)) expAt = now + 7200000;
                 const merged = Object.assign({}, tk, {
@@ -350,9 +354,9 @@
         },
         migrate() {
             const MARK = 'ferrylink_migrated_version';
-            // 动作都幂等，每次启动跑一遍；标记只用来证明脚本体跑过
+            // 各动作均幂等，每次启动执行一次；标记仅用于确认脚本已运行
             try {
-                // 前两个是别人的键名，只清自己的抽屉；后两个是自家命名空间，连公共桌面一起清
+                // 前两项为上游脚本遗留键名，直接删除；后两项属本脚本命名空间，连同 localStorage 副本一并清理
                 ['shareToken', 'share_token'].forEach((k) => {
                     try { GM_deleteValue(k); } catch (e) {}
                 });
@@ -360,7 +364,7 @@
                     try { GM_deleteValue(k); localStorage.removeItem(k); } catch (e) {}
                 });
                 LEGACY_LOCAL_KEYS.forEach((k) => {
-                    // 搬家与清理都在 getStorage 里做，它只删自己搬走的那一份
+                    // 迁移与清理均在 getStorage 内完成，仅删除由本脚本迁移的旧值
                     try { base.getStorage(k); } catch (e) {}
                 });
                 if (GM_getValue(MARK, '') === '') GM_setValue(MARK, '1');
@@ -411,7 +415,7 @@
                 || /^172\.(1[6-9]|2[0-9]|3[01])\.\d{1,3}\.\d{1,3}$/.test(host)
                 || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$/.test(host);
         },
-        // 端口和路径也得单独校验，否则 `@` 会把 host 换成别人的
+        // 端口与路径须单独校验，否则 `@` 会将 host 替换为其他地址
         localPartError(port, path) {
             const pn = String(port == null ? '' : port);                 // 不 trim：带空格拼进去就是坏 URL
             if (!/^\d{1,5}$/.test(pn) || +pn < 1 || +pn > 65535) return '端口应为 1-65535 的数字';
@@ -425,7 +429,7 @@
         _isXunleiShare() {
             return pageNum === 'share' && /xunlei\.com/.test(location.host);
         },
-        // ── 默认下载器：记住一组选择，打开面板直接可用 ──────────────────
+        // ── 默认下载器：保存一组选择，打开面板即可使用 ──────────────────
         defaultSelection() {
             const s = base._siteKey();
             const dl = base.getValue(`setting_default_downloader_${s}`) || '';
@@ -444,7 +448,7 @@
             base.deleteValue(`setting_default_downloader_${s}`);
             base.deleteValue(`setting_default_protocol_${s}`);
         },
-        // 默认值按网盘分开存，迅雷的多链/转码才不会把别的站顶掉
+        // 默认值按网盘分开存储，避免迅雷的多链/转码覆盖其他站点
         _siteKey() {
             const a = base._activeAdapter || {};
             return a.site || 'default';
@@ -456,7 +460,7 @@
             const p = base._protocolsFor(d.downloader).find(x => x.id === d.protocol);
             return (dl ? dl.name : d.downloader) + ' · ' + (p ? p.name : d.protocol);
         },
-        // 星标只做记号，含义靠文字，图标不抢对比度
+        // 星标仅作标记，含义由文字表达，图标不改变对比度
         _defaultBtnHtml() {
             const d = base.defaultSelection();
             const same = !!d && downloadState.downloader === d.downloader && downloadState.protocol === d.protocol;
@@ -468,7 +472,7 @@
             const cross = '<svg class="fl-dl-default-x" viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M2.8 2.8l6.4 6.4M9.2 2.8L2.8 9.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
             return `<button type="button" id="fl-dl-default-btn" class="fl-dl-default-btn is-set listener-dl-set-default" title="当前默认下载方式，点此取消">${starOn}<span class="fl-dl-default-tag">默认</span><span class="fl-dl-default-name">${base.esc(base._defaultNames())}</span>${cross}</button>`;
         },
-        // 按当前选择改称呼，只有等于默认才给 ✕
+        // 按当前选择更新文案，仅与默认值不同时显示 ✕
         _syncDefaultBtn() {
             const $b = $('#fl-dl-default-btn');
             if (!$b.length) return;
@@ -517,7 +521,7 @@
             if (/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])[. ]*$/i.test(s)) s = '_' + s;   // 裸设备名会吞文件
             const m = /^(.*?)(\.[^\\/]{1,16})$/.exec(s);
             let stem = m ? m[1] : s, ext = m ? m[2] : '';
-            // 按字节：ext4/APFS 限 255 字节，控制文件占 12
+            // 按字节计：ext4/APFS 上限 255 字节，控制文件占 12
             const enc = new TextEncoder();
             let cps = Array.from(stem), bytes = enc.encode(stem + ext).length;
             while (cps.length > 1 && bytes > 243) bytes -= enc.encode(cps.pop()).length;
@@ -899,7 +903,7 @@
                 if (base.settingChoice('setting_theme_color') === picked || base._themeSwitching) return;
                 base.setValue('setting_theme_color', picked);
                 message.success('切换成功！');
-                // 主色要重载才生效，让提示先渲染一帧再走
+                // 主色须重载后生效，先渲染一帧提示再继续
                 base._themeSwitching = true;
                 setTimeout(() => history.go(0), 150);
             });
@@ -931,13 +935,13 @@
             });
             doc.on('input', '.listener-idm-id', async (e) => {
                 const el = e.target, raw = el.value || '';
-                // 打字时会经过 0 和前导零，正整数交给 _idmIdNorm
+                // 输入过程中会经过 0 与前导零，正整数交由 _idmIdNorm 处理
                 if (raw !== '' && !/^\d+$/.test(raw)) {
                     el.value = el.dataset.idm || '';
                     el.setAttribute('aria-invalid', 'true');
                     const bubble = $(el).siblings('.fl-idm-bubble');
                     bubble.addClass('fl-shown');
-                    // 先撤掉再重排，动画才会在连着出错时重播
+                    // 先移除再重排，连续出错时动画方可重播
                     bubble.removeClass('is-shake');
                     void bubble[0].offsetWidth;
                     bubble.addClass('is-shake');
@@ -1020,7 +1024,7 @@
                 base.panelNotice('BitComet 配置已恢复默认', 'success');
             });
         },
-        // 编号是正整数，先去掉前导零；不合法返回空串
+        // 编号为正整数，先去除前导零；不合法时返回空串
         _idmIdNorm(v) {
             if (typeof v !== 'string' && typeof v !== 'number') return '';
             const s = String(v).trim().replace(/^0+/, '');
@@ -1088,7 +1092,7 @@
                 this.showSetting();
             });
         },
-        // 先关掉上次弹窗，否则会沿用它的位置
+        // 先关闭上次弹窗，否则将沿用其位置
         loading() {
             Swal.close();
             Swal.fire({
@@ -1146,6 +1150,8 @@
                 if (!downloadState.downloader || !downloadState.protocol) return;
                 if (!base.panelFiles || !base.panelFiles.length) return;
                 const files = base.panelFiles.map((f, i) => ({ ...f, _idx: i }));
+                // 探测到 XDM 未运行时，须在点击手势内调起协议，否则可能被浏览器拦截
+                if (downloadState.protocol === 'xdm' && base._xdmDown === true) base.launchXDM();
                 await base.executeAction(files, base._activeAdapter);
             });
             doc.on('click', '.listener-dl-copy-name', (e) => {
@@ -1208,7 +1214,7 @@
             $div.append($iframe);
             $('body').append($div);
         },
-        // 窗口链指未转存或链上带 rg 窗口的链
+        // 窗口链指未转存或链上带 rg 窗口参数的链
         _isWindowShareChain(link, restored) {
             return this._isXunleiShare() && (!restored || /[?&]rg=[^&]/.test(link || ''));
         },
@@ -1241,7 +1247,7 @@
                 base.panelNotice('提示：下载链接无效！', 'error');
                 return false;
             }
-            // 城通直链带 inline，浏览器会拿去播放
+            // 城通直链携带 inline，浏览器会将其作为播放地址
             if (/ctfile\.|545c\.com/.test(location.host)) {
                 let name = '';
                 try { name = decodeURIComponent((link.match(/[?&]fname=([^&]*)/) || [])[1] || ''); } catch (e) { }
@@ -1251,13 +1257,13 @@
                 catch (e) { why = (e && e.message) || '中转不可用'; }
                 let r = await this._opfsDownload(link, name);
                 if (r && r.ok) return r;
-                // 两条路都不通就让浏览器打开
+                // 两种方式均不可用时改用浏览器打开
                 GM_openInTab(link, { active: false, insert: true, setParent: true });
                 base.panelNotice('脚本取不回这条直链（' + why + '），已在新标签打开', 'info', 9000);
                 return { ok: true };
             }
             link = base._withName(link, filename);
-            // 未转存视频可能为媒体流须落盘
+            // 未转存视频可能为媒体流，须落盘
             if (base._isWindowShareChain(link, restored)) {
                 const name = base.fixFilename(filename || '') || 'download';
                 let r = await this._opfsDownload(link, name, onProgress);
@@ -1276,7 +1282,7 @@
             $('#downloadIframe').attr('src', link);
             return true;
         },
-        // 借城通 SW 中转：它给响应加 attachment 头
+        // 借助城通 SW 中转：其为响应添加 attachment 头
         async _swDownload(url, filename) {
             let bridge = document.createElement('iframe');
             bridge.hidden = true;
@@ -1305,7 +1311,7 @@
                 document.body.appendChild(bridge);
             }).catch((e) => { dropBridge(); throw e; });
 
-            // 先取一次，跨域和 4xx 在这里暴露
+            // 先发起一次请求，跨域与 4xx 在此暴露
             let resp;
             try {
                 resp = await fetch(url);   // 签名在 URL 里，不用带 cookie
@@ -1319,7 +1325,7 @@
             let sink = document.createElement('iframe');
             sink.hidden = true; sink.src = streamUrl;
             document.body.appendChild(sink);
-            // 通道建好就交付，喂数据在后台跑
+            // 通道建立后立即交付，数据写入在后台执行
             this._feedSw(resp, ch, bridge, sink);
             return { ok: true };
         },
@@ -1331,7 +1337,7 @@
                     if (chunk.done) break;
                     ch.port1.postMessage({ chunk: chunk.value });
                     if (!gated) continue;
-                    // 不回话就放弃门控，避免整条链卡住
+                    // 无响应时放弃门控，避免整条链路阻塞
                     let got = await Promise.race([
                         new Promise((r) => { ch._ack = () => r(true); }),
                         new Promise((r) => setTimeout(() => r(false), 3000)),
@@ -1344,7 +1350,7 @@
                 try { ch.port1.postMessage('abort'); } catch (err) { }
                 try { base.panelNotice('取回中断：' + ((e && e.message) || e), 'error', 9000); } catch (err) { }
             } finally {
-                // sink 是浏览器取数的入口，删了会掐断下载
+                // sink 是浏览器读取数据的入口，删除会中断下载
                 setTimeout(() => { try { bridge.remove(); } catch (e) { } }, 60000);
             }
         },
@@ -1374,7 +1380,7 @@
                     let cr = resp.headers.get('content-range') || '';
                     let m = /\/\s*(\d+)\s*$/.exec(cr);
                     if (m) total = Number(m[1]);
-                    // 200 的 Content-Length 仅为本次响应长度 窗口链须以链上声明值为准
+                    // 200 的 Content-Length 仅为本次响应长度，窗口链须以链上声明值为准
                     else if (resp.status === 200) total = Math.max(Number(resp.headers.get('content-length') || 0), expect);
                     if (!total) total = expect;
                     // 防止续段错位写入
@@ -1435,11 +1441,11 @@
                 }
                 return { ok: false, why: (e && e.message) || '取回失败' };
             } finally {
-                // blob URL 还指着这个文件，等浏览器读完再删，大文件要几分钟
+                // blob URL 仍引用该文件，须待浏览器读取完毕再删除，大文件耗时数分钟
                 setTimeout(() => { try { root.removeEntry(tmpName).catch(() => { }); } catch (e) { } }, 1800000);
             }
         },
-        // 百度 >50MB 直链绑 UA，浏览器导航 403，得由脚本带认证头取回
+        // 百度 >50MB 直链绑定 UA，浏览器直接导航返回 403，须由脚本携带认证头取回
         _streamDownload(f, onProgress) {
             return new Promise((resolve) => {
                 GM_xmlhttpRequest({
@@ -1449,7 +1455,7 @@
                     responseType: 'blob',
                     onprogress: (r) => { if (r.total > 0 && onProgress) onProgress(Math.floor(r.loaded * 100 / r.total), r.loaded); },
                     onload: (r) => {
-                        // 204 = IDM 把请求接走了，提示一下免得用户以为没反应
+                        // 204 表示 IDM 已接管请求，需提示用户以免误判为无响应
                         if (r && r.status === 204) { resolve({ ok: true, by: 'IDM' }); return; }
                         if (!r || r.status < 200 || r.status >= 300 || !r.response) {
                             resolve({ ok: false, why: 'HTTP ' + ((r && r.status) || '?') });
@@ -1471,7 +1477,7 @@
             });
         },
 
-        // 这个容器在 loading 态是隐藏的，得先打开
+        // 该容器在 loading 状态下隐藏，须先打开
         tipLoading(text) {
             let el = document.querySelector('.swal2-popup.swal2-loading .swal2-html-container');
             if (!el) return;
@@ -1563,6 +1569,7 @@
         _updateMainButton() {
             const $btn = $('.listener-dl-execute');
             if (!$btn.length) return;
+            if (downloadState.protocol === 'xdm') base.probeXDM();
             const $panel = $btn.closest('.fl-dl-panel');
             if ($panel[0] && $panel[0].__flBusy) return;
             if (!base.panelFiles || !base.panelFiles.length) { $btn.prop('disabled', true).text('请先在页面中选择文件'); return; }
@@ -1598,18 +1605,18 @@
         _protocolLabelText() {
             return downloadState.downloader ? '可用协议' : '全部协议（选择下载器后自动筛选）';
         },
-        // 转码档只有迅雷给，判据只留这一处
+        // 转码档仅迅雷提供，判据仅保留于此
         _hasMediaLink() {
             return (base.panelFiles || []).some(f => f.mediaLink);
         },
-        // 站点受限的协议只这一处判据，chip 与默认值共用
+        // 站点受限的协议仅保留此一处判据，chip 与默认值共用
         _protoUsable(p) {
             const isXunlei = /xunlei\.com/.test(String(location && location.host || ''));
             if (p.id === 'seg' && !isXunlei) return false;
             if (p.id === 'transcode' && (!isXunlei || !base._hasMediaLink())) return false;
             // 分享页主链多为窗口链，分段下载将产生错位文件
             if (base._isXunleiShare() && p.id === 'seg') return false;
-            // 取链阶段已替换为媒体流，此处保留仅重复请求同一窗口链
+            // 取链阶段已替换为媒体流，此处保留只会重复请求同一窗口链
             if (base._isXunleiShare() && p.id === 'transcode') return false;
             return true;
         },
@@ -1628,7 +1635,7 @@
             }
             return base._protocolsFor(downloadState.downloader).map(p => base._protoChip(p)).filter(Boolean).join('');
         },
-        // 落选提示只在多选时给
+        // 落选提示仅在多选时显示
         _paintLinkCells() {
             const useMedia = downloadState.protocol === 'transcode' && base._hasMediaLink();
             const missTip = useMedia && (base.panelFiles || []).length > 1;
@@ -1681,7 +1688,7 @@
             const protos = base._protocolsFor(downloadState.downloader);
             const proto = protos.find(p => p.id === downloadState.protocol);
             if (!proto) return;
-            // 只换地址不换通道，执行器只认 dlink
+            // 仅替换地址不更换通道，执行器仅识别 dlink
             if (proto.id === 'transcode') {
                 const usable = files.filter(f => !f.isFolder && f.mediaLink && /^https?:\/\//.test(f.mediaLink));
                 const skipped = files.filter(f => !f.isFolder).length - usable.length;
@@ -1691,7 +1698,7 @@
             }
             const valid = files.filter(f => !f.isFolder && f.dlink && /^https?:\/\//.test(f.dlink));
             if (!valid.length) { base.panelNotice('没有可操作的文件', 'warning'); return; }
-            // 50MB 预扫描只管浏览器下载和 aria2c
+            // 50MB 预扫描仅适用于浏览器下载与 aria2c
             const over = (proto.act === 'nav' || proto.id === 'aria2c') ? valid.filter(f => base._isBigBaiduLink(f)) : [];
             if (over.length) {
                 const list = over.map(f => base.esc(f.filename) + '（' + base.sizeFormat(f.rawSize) + '）').join('<br>');
@@ -1770,7 +1777,7 @@
             $btn.text('下载完成：成功 ' + ok + '，失败 ' + fail);
             setTimeout(() => { if (uiAlive()) base._updateMainButton(); }, 4000);
         },
-        // 进度画在「链接」格上：两个下载路径共用，别各写一份
+        // 进度绘制于「链接」格：两个下载路径共用，勿重复实现
         _paintBar($st, label) {
             const $bar = $st.siblings('.fl-dl-file-link');
             const linkText = $bar.text();
@@ -1782,7 +1789,7 @@
             return {
                 paint: (pct, loaded) => {
                     const now = Date.now();
-                    // 500ms 一帧不闪；速度按 1 秒增量算
+                    // 每 500ms 刷新一帧以避免闪烁；速度按 1 秒增量计算
                     if (pct !== 0 && pct !== 100 && now - lastPaint < 500) return;
                     lastPaint = now;
                     if (typeof loaded === 'number' && loaded > 0) {
@@ -1805,11 +1812,11 @@
                 done: () => $bar.removeAttr('style').text(linkText),
             };
         },
-        // 只有迅雷能叠加：城通单连接已满速，多路实测无提升
+        // 仅迅雷支持叠加：城通单连接已满速，多路实测无提升
         _useSegDownload(f) {
             return /xunlei\.com/.test(location.host) && !!f.dlink;
         },
-        // 多连接下载：服务端按连接限速，开多个连接线性叠加
+        // 多连接下载：服务端按连接限速，多连接可线性叠加
         _segDownload(f, onProgress) {
             const THREAD = 4;                       // 并发连接数，再多会被服务端拒
             const CHUNK = 4 * 1024 * 1024;          // 每次请求 4MB：太大就撞超时，太小请求头开销高
@@ -1856,10 +1863,10 @@
                     },
                     onload: (r) => {
                         const want = end - start + 1;
-                        // 长度与起点都对得上才算这一块，短读拼进去就是坏文件
+                        // 长度与起点均匹配方可确认该分块，短读拼入将产生损坏文件
                         const len = (r.response && (r.response.byteLength !== undefined ? r.response.byteLength : r.response.length)) || 0;
                         const cr = /content-range:\s*bytes\s+(\d+)-(\d+)\/(\d+|\*)/i.exec(r.responseHeaders || '');
-                        // 缺 Content-Range 时只有「这一块就是整个文件」才证得了偏移
+                        // 缺少 Content-Range 时，仅当该分块即整个文件才能确认偏移
                         const at = cr
                             ? (Number(cr[1]) === start && Number(cr[2]) === end && (cr[3] === '*' || Number(cr[3]) === total))
                             : (start === 0 && len === total);
@@ -1911,7 +1918,7 @@
                             got[idx] = 0;
                             r = await fire(idx, c.start, c.end);
                             if (r.ok && r.buf) break;
-                            // 503 = 服务端嫌连接多，退避要比普通错误久
+                            // 503 表示服务端连接数过多，退避时间应长于普通错误
                             const wait = /503/.test(r.why || '') ? 2000 * (t + 1) : 500 * (t + 1);
                             await base.sleep(wait);
                         }
@@ -1938,6 +1945,7 @@
         },
         async _executePush(files, adapter) {
             const $btn = $('.listener-dl-execute');
+            if (!$btn.length) return;
             const $scope = $btn.closest('.fl-dl-panel');
             const alive = () => $scope[0] && $scope[0].isConnected;
             const pid = downloadState.protocol;
@@ -1965,6 +1973,46 @@
                     base.panelNotice(why, ok > 0 ? 'warning' : 'error');
                 } else if (ok > 0) base.panelNotice('已推送至 IDM', 'success');
                 setTimeout(() => { if (alive()) base._updateMainButton(); }, 4000);
+            } else if (pid === 'xdm') {
+                $btn.text('正在推送 ' + files.length + ' 个任务至 XDM…').prop('disabled', true);
+                let ok = 0, fail = 0, wait = 0, httpStatus = '', stopped = false, failedLinks = [];
+                for (let f of files) {
+                    const $cell = $scope.find('.fl-dl-file-status[data-status-index="' + f._idx + '"]');
+                    let r;
+                    try {
+                        r = stopped ? { ok: false, kind: 'down', why: 'XDM 未响应' }
+                            : await base.sendLinkToXDM(f.dlink, f.filename, f.rawSize || 0, base._cdnHeaders(f.dlink));
+                    } catch (e) {
+                        r = { ok: false, kind: 'error', why: (e && e.message) || '推送异常' };
+                    }
+                    if (r.ok) { ok++; $cell.html(MARK_OK); continue; }
+                    // 超时仅说明未收到回执，任务可能已入队，不能判定为失败
+                    if (r.kind === 'timeout') { wait++; $cell.html('?'); base._markFailWithReason($cell, r.why); continue; }
+                    fail++;
+                    $cell.html(MARK_NO);
+                    if (r.why) base._markFailWithReason($cell, r.why);
+                    if (r.kind === 'http') httpStatus = r.status || '';
+                    if (r.kind === 'down') {
+                        stopped = true;
+                        if (f.dlink) failedLinks.push(f.dlink);
+                    }
+                }
+                $btn.text('推送完成：成功 ' + ok + '，失败 ' + fail + (wait ? '，超时 ' + wait : ''));
+                if (fail > 0) {
+                    let why = stopped ? 'XDM 未响应，请在浏览器弹窗中允许打开 XDM 后重试'
+                        : httpStatus ? 'XDM 拒绝任务（HTTP ' + httpStatus + '），请确认 XDM 版本'
+                        : 'XDM 推送失败';
+                    if (stopped && failedLinks.length) {
+                        base.setClipboard(failedLinks.join('\n'));
+                        why += '；下载链接已复制';
+                    }
+                    base.panelNotice(why, ok > 0 ? 'warning' : 'error');
+                } else if (wait > 0) {
+                    base.panelNotice('XDM 响应超时，任务可能已提交，请检查下载列表', 'warning');
+                } else if (ok > 0) {
+                    base.panelNotice('已推送至 XDM', 'success');
+                }
+                setTimeout(() => { if (alive()) base._updateMainButton(); }, 4000);
             } else if (pid === 'rpc') {
                 const d = base.getValue('setting_rpc_domain'), p = base.getValue('setting_rpc_port'), pa = base.getValue('setting_rpc_path');
                 if (!d || !p || !pa) { base.showRPCSetting(false); return; }
@@ -1984,7 +2032,7 @@
                 else if (ok > 0) base.panelNotice('已推送 ' + ok + ' 个任务给 Aria2，进度请看下载器' + dirNote, dirErr ? undefined : 'success');
                 setTimeout(() => { if (alive()) base._updateMainButton(); }, 4000);
             } else if (pid === 'bc-rpc') {
-                // 探活限 2s，保留激活窗口
+                // 探活超时限制为 2s，保留激活窗口
                 $btn.text('正在推送 ' + files.length + ' 个任务至 BitComet…').prop('disabled', true);
                 const remote = await Promise.race([
                     base.testBitcometConnection(true),
@@ -2101,7 +2149,7 @@
                 _cdnHeaders(link) {
                     const h = {};
                     if (driveHdrs[link]) Object.assign(h, driveHdrs[link]);
-                    // 按主机名判断，防子串冒充；UA 照发，Cookie 只走 https
+                    // 按主机名判断，防止子串冒充；UA 正常发送，Cookie 仅经 https 传输
                     let host = '', secure = false;
                     try { const u = new URL(link); host = u.hostname.toLowerCase(); secure = u.protocol === 'https:'; } catch (e) { }
                     const onHost = (d) => host === d || host.endsWith('.' + d);
@@ -2116,7 +2164,7 @@
                     }
                     return h;
                 },
-                // bc:// 参数名按官方文档：url / refer / cookie / user_agent，写成 referrer 客户端不认
+                // bc:// 参数名依官方文档：url / refer / cookie / user_agent；写作 referrer 时客户端不识别
                 _bc(link, filename, headers) {
                     const h = this.standHeaders(headers, true);
                     const p = [`url=${encodeURIComponent(link)}`];
@@ -2180,12 +2228,12 @@
                 if (!this.sendLinkToIDM.seq) this.sendLinkToIDM.seq = 1;
                 const seq = this.sendLinkToIDM.seq;
                 const time = Date.now();
-                // IDM 监听 127.0.0.1:1001，是本机接口，不跨域
+                // IDM 监听 127.0.0.1:1001，属本机接口，不涉及跨域
                 const url = `http://127.0.0.1:1001/client/${encodeURIComponent(rpc.id)}?seq=${seq}`;
                 const ext = base.getExtension(filename);
-                // IDM 头解析死板，少个结尾换行整块被拒
+                // IDM 头部解析严格，缺少结尾换行将导致整块被拒
                 const headersText = Object.entries(headers).map(([k, v]) => `${k}: ${v}`).join('\n') + '\n';
-                // 长度前缀是字节数，文件名用 Blob().size
+                // 长度前缀为字节数，文件名长度以 Blob().size 计算
                 const format = (key, val) => {
                     if (val === undefined || val === null) return '';
                     const str = String(val);
@@ -2199,14 +2247,14 @@
                     format(100, filename),
                     format(122, 4)
                 ];
-                // 信封格式没文档，从左往右读
+                // 信封格式无文档，按从左至右顺序解析
                 const data = `MSG#${seq}#13#1#10241:${seq + 1000}:0:${time}:0:1:2:${filesize || 0}:0,${fields.join(',')};`;
 
                 const raw = await new Promise((resolve) => {
                     GM_xmlhttpRequest({
                         method: "POST", url, data,
                         headers: { "Content-Type": "text/plain" },
-                        // withCredentials 关掉会 403
+                        // 关闭 withCredentials 将返回 403
                         withCredentials: true,
                         timeout: 15000,
                         onload: (r) => resolve({ status: r.status, text: r.responseText || r.response || '' }),
@@ -2215,18 +2263,135 @@
                     });
                 });
                 this.sendLinkToIDM.seq++;
-                // 只认报文尾 3;：头没文档，扩展也不读
+                // 仅识别报文末尾的 3;：头部无文档，扩展亦不读取
                 const body = raw ? String(raw.text).trim() : '';
                 if (raw && raw.status === 200 && /:3;$/.test(body)) return { ok: true };
-                // 只有 404/没响应才短路，其它非 200 不连坐
+                // 仅 404 或无响应时短路，其他非 200 状态不牵连
                 if (!raw || raw.status === 404) return { ok: false, kind: 'down' };
                 if (raw.status !== 200) return { ok: false, kind: 'http' };
                 return { ok: false, kind: 'reject', state: (/:(\d+);$/.exec(body) || [])[1] || '未知' };
             });
-            // 单次异常不能毒住后续推送
+            // 单次异常不得影响后续推送
             return this.sendLinkToIDM.lock = run.catch((e) => {
                 return { ok: false, kind: 'error' };
             });
+        },
+
+        launchXDM() {
+            const now = Date.now();
+            if (this._xdmLaunchAt && now - this._xdmLaunchAt < 10000) return;
+            this._xdmLaunchAt = now;
+            // 通过已注册的 xdm-app:// 协议调起本机程序
+            window.open('xdm-app://launch', '_blank', 'noopener');
+        },
+
+        waitXDMReady(timeout) {
+            const deadline = Date.now() + timeout;
+            return new Promise((resolve) => {
+                const retry = () => {
+                    if (Date.now() >= deadline) { resolve(false); return; }
+                    setTimeout(check, 500);
+                };
+                const check = () => {
+                    GM_xmlhttpRequest({
+                        method: 'GET',
+                        url: 'http://127.0.0.1:8597/sync',
+                        headers: { 'X-XDM-Extension': 'chrome/3.6' },
+                        timeout: 1000,
+                        onload: (r) => {
+                            if (r.status >= 200 && r.status < 300) {
+                                this._xdmDown = false;
+                                resolve(true);
+                                return;
+                            }
+                            retry();
+                        },
+                        ontimeout: retry,
+                        onerror: retry
+                    });
+                };
+                check();
+            });
+        },
+
+        probeXDM() {
+            const now = Date.now();
+            if (this._xdmProbeAt && now - this._xdmProbeAt < 5000) return;
+            this._xdmProbeAt = now;
+            GM_xmlhttpRequest({
+                method: 'GET',
+                url: 'http://127.0.0.1:8597/sync',
+                headers: { 'X-XDM-Extension': 'chrome/3.6' },
+                timeout: 1500,
+                onload: (r) => { this._xdmDown = !(r.status >= 200 && r.status < 300); },
+                ontimeout: () => { this._xdmDown = true; },
+                onerror: () => { this._xdmDown = true; }
+            });
+        },
+
+        async sendLinkToXDM(link, filename, filesize, headers = {}) {
+            if (!/^https?:\/\//i.test(link || '')) {
+                return { ok: false, kind: 'http', why: '没有有效的 HTTP 下载地址' };
+            }
+            headers = this.standHeaders(headers);
+            let cookie = '';
+            const requestHeaders = {};
+            for (const [key, value] of Object.entries(headers)) {
+                if (!value) continue;
+                if (key.toLowerCase() === 'cookie') cookie = value;
+                requestHeaders[key] = [String(value)];
+            }
+            const body = {
+                url: link,
+                filename,
+                referer: headers.Referer || `${location.origin}/`,
+                requestHeaders,
+                responseHeaders: {},
+                tabUrl: location.href,
+                tabId: ''
+            };
+            if (filesize) body.fileSize = filesize;
+            if (cookie) body.cookie = cookie;
+            const post = (timeout) => new Promise((resolve) => {
+                GM_xmlhttpRequest({
+                    method: 'POST',
+                    url: 'http://127.0.0.1:8597/download',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-XDM-Extension': 'chrome/3.6'
+                    },
+                    data: JSON.stringify(body),
+                    timeout,
+                    onload: (r) => resolve({ kind: 'response', status: r.status, text: r.responseText || r.response || '' }),
+                    ontimeout: () => resolve({ kind: 'timeout' }),
+                    onerror: () => resolve({ kind: 'down' })
+                });
+            });
+            let raw = await post(15000);
+            if (raw.kind === 'down') {
+                // 探测结果可能已过期，以实际连接失败为准再行唤起
+                this.launchXDM();
+                if (!(await this.waitXDMReady(15000))) {
+                    this._xdmDown = true;
+                    return { ok: false, kind: 'down', why: 'XDM 未响应' };
+                }
+                raw = await post(15000);
+            }
+            if (raw.kind === 'down') {
+                this._xdmDown = true;
+                return { ok: false, kind: 'down', why: 'XDM 未响应' };
+            }
+            if (raw.kind === 'timeout') return { ok: false, kind: 'timeout', why: 'XDM 响应超时' };
+            if (raw.status >= 200 && raw.status < 300) {
+                this._xdmDown = false;
+                return { ok: true };
+            }
+            return {
+                ok: false,
+                kind: 'http',
+                status: raw.status,
+                why: 'HTTP ' + raw.status + (raw.text ? '：' + String(raw.text).slice(0, 160) : '')
+            };
         },
 
         listenElement(element, callback) {
@@ -2253,7 +2418,7 @@
             }
             checkElement();
         },
-        // 挂载点会被框架重画，盯 DOM 变化比轮询省
+        // 挂载点会被框架重绘，监听 DOM 变化较轮询更省
         watchDom(callback) {
             if (typeof MutationObserver !== 'function' || !document.body) return;
             let last = 0;
@@ -2262,11 +2427,11 @@
                 let now = Date.now();
                 if (now - last < 50) return;   // 连试失败时节流，别把主线程拖住
                 last = now;
-                // 等框架这一轮画完再插，晚一帧总好过被覆盖后闪一下
+                // 待框架本轮渲染完成后再插入，延迟一帧优于被覆盖后闪烁
                 requestAnimationFrame(() => { if (!$('.fl-button').length) callback(); });
             }).observe(document.body, { childList: true, subtree: true });
         },
-        // 重渲染会清掉按钮：立刻挂 + 短重试 + 盯 DOM
+        // 重渲染会清除按钮：立即挂载、短暂重试、监听 DOM
         mountWithRetry(mount, guard) {
             let tries = 0, running = false;
             const done = () => {
@@ -2282,7 +2447,7 @@
                     return false;
                 }
             };
-            // 单飞：密集重绘时不叠多条重试链
+            // 单飞：密集重绘时不叠加多条重试链
             const retry = () => {
                 if (running) return;
                 running = true;
@@ -2297,7 +2462,7 @@
             if (!this._flWatching) {
                 this._flWatching = true;
                 this.watchDom(() => { if (!running) this._flRetry && this._flRetry(); });
-                // hash 路由不重画整块时没有 DOM 事件，只能靠这两个监听重新判页型
+                // hash 路由未触发整块重绘时无 DOM 事件，须依赖这两个监听重新判定页型
                 const onRoute = () => setTimeout(() => this._flRetry && this._flRetry(), 150);
                 window.addEventListener('hashchange', onRoute);
                 window.addEventListener('popstate', onRoute);
@@ -2337,7 +2502,7 @@
             .fl-mark.ok { color: #9ccc65; }
             .fl-mark.no { color: #e06c75; }
             .fl-dl-gray .fl-dl-file-link { color: #e06c75; }
-            /* 深色下滚动条提亮，否则跟深色背景同色看不见 */
+            /* 深色模式下提亮滚动条，否则与深色背景同色难以辨识 */
             body.fl-dark ::-webkit-scrollbar-thumb { background-color: rgba(255,255,255,.22); }
             body.fl-dark ::-webkit-scrollbar-thumb:hover { background-color: rgba(255,255,255,.3); }
             .fl-dl-chip { background: #2a2b2c; border-color: #3f4041; color: #c9cacc; }
@@ -2373,7 +2538,7 @@
             .fl-dl-retry:hover { background: ${color}22; }
             .swal2-popup, .swal2-title, .swal2-html-container { color: #e8eaed; }
             `;
-            // 组合选择器每项都带前缀，否则只第一个生效
+            // 组合选择器每项均须带前缀，否则仅首项生效
             const darkScoped = darkRules.trim().split('\n').map(l => l.trim() ? l.trim().replace(/(^|,\s+)([.#])/g, '$1body.fl-dark $2') : l).join('\n');
             let css = `
             body::-webkit-scrollbar { display: none }
@@ -2382,7 +2547,7 @@
             ::-webkit-scrollbar-thumb { background-color: rgba(85,85,85,.65) }
             ::-webkit-scrollbar-thumb,::-webkit-scrollbar-thumb:hover { border-radius: 999px; -webkit-box-shadow: inset 0 0 6px rgba(0,0,0,.2) }
             ::-webkit-scrollbar-thumb:hover { background-color: rgba(85,85,85,.75) }
-            /* 面板外的弹窗用 16px 基准，面板本体 12px */
+            /* 面板外弹窗使用 16px 基准，面板本体 12px */
             .swal2-popup { font-size: 16px !important; }
             .fl-popup { font-size: 12.5px !important; border-radius: 6px !important; box-shadow: 0 1px 2px rgb(28 28 32 / 4%), 0 6px 16px rgb(28 28 32 / 8%) !important; }
             .fl-cut-popup .swal2-html-container { text-align: left; }
@@ -2421,12 +2586,12 @@
             .xunlei-button i { line-height: 36px; padding-left: 2px; }
             .xunlei-button:hover { background: #619bff; }
             .xunlei-button:focus-visible { outline: 2px solid #3f85ff; outline-offset: 2px; }
-            /* 分享页按钮：几何与字体镜像站点按钮，只管状态色 */
+            /* 分享页按钮：几何与字体与站点按钮一致，仅处理状态色 */
             .fl-share-btn { background: var(--fl-share-bg, #3f85ff); color: #fff; cursor: pointer; flex-shrink: 0; transition: background-color .2s ease, color .2s ease; }
             .fl-share-btn:hover { background: #619bff; }
             .fl-share-btn:active { background: #2f75f0; }
             .fl-share-btn:focus-visible { outline: 2px solid #3f85ff; outline-offset: 2px; }
-            /* 未选中只暗图标，底色与文字不动 */
+            /* 未选中时仅淡化图标，底色与文字不变 */
             .fl-share-btn i { color: inherit; }
             .fl-share-btn .text { color: #fff; }
             .fl-share-btn.is-disabled { color: rgba(255, 255, 255, 0.4); cursor: not-allowed; background: var(--fl-share-bg, #3f85ff); }
@@ -2456,7 +2621,7 @@
             .fl-button.fl-button-share svg { width: 16px; height: 16px; flex-shrink: 0; }
             .ctfile-button-sm { height: 30px; padding: 0 14px; gap: 6px; font-size: 14px; font-weight: 600; }
             .ctfile-button-sm svg { width: 16px; height: 16px; }
-            /* 跟「上传/上传文件夹」同款：色值、高度、圆角挂载时从旁边按钮读回来（--fl-*） */
+            /* 与「上传/上传文件夹」样式一致：色值、高度、圆角在挂载时从相邻按钮读取（--fl-*） */
             .ctfile-button-peer { margin: 0; height: var(--fl-h, 32px); padding: 0 16px; gap: 8px; border: 1px solid var(--fl-bd, #1677ff); border-radius: var(--fl-r, 8px); background: var(--fl-bg, #1677ff); color: var(--fl-fg, #fff); font-size: var(--fl-fs, 14px); font-weight: var(--fl-fw, 600); }
             .ctfile-button-peer:hover { box-shadow: inset 0 0 0 999px rgba(255, 255, 255, .14); }
             .ctfile-button-peer:active { box-shadow: inset 0 0 0 999px rgba(0, 0, 0, .12); }
@@ -2491,7 +2656,7 @@
             }
             .fl-idm-bubble.is-shake { animation: fl-idm-shake .34s cubic-bezier(.36, .07, .19, .97) 1; }
             .fl-setting-help { font-size: 12px; color: #6b7078; margin-top: 8px; text-align: center; }
-            /* 同 .fl-dl-help a：设置页这行也是文字加链接混排，一样要挡宿主样式 */
+            /* 同 .fl-dl-help a：设置页该行为文字与链接混排，同样需隔离宿主样式 */
             .fl-setting-help a { color: ${color}; text-decoration: none; font: inherit; vertical-align: baseline; }
             .fl-setting-help a:hover { text-decoration: underline; }
             .fl-setting-label { display: flex; align-items: center; justify-content: space-between; padding-top: 10px; }
@@ -2506,7 +2671,7 @@
             .fl-color-box.checked { border: 3px dashed #303133 !important }
             .fl-color-box:focus-visible { outline: 2px solid ${color}; outline-offset: 2px; }
             .swal2-close { color: #8b8e93; }
-            /* swal2 关闭按钮焦点轮廓：Tab 导航或弹窗打开时自动聚焦都会触发 */
+            /* swal2 关闭按钮焦点轮廓：Tab 导航或弹窗打开时的自动聚焦均会触发 */
             .swal2-close:focus, .swal2-close:focus-visible { outline: 0 !important; box-shadow: none !important; }
             .swal2-container { z-index: 200000 !important; }
             .ferrylink-swal-container { z-index: 2147483647 !important; }
@@ -2519,13 +2684,13 @@
             .fl-dl-intro b { color: #303133; font-weight: 600; }
             .fl-dl-intro a { color: ${color}; }
             .fl-dl-help { font-size: 12.5px; color: #6b7078; margin-top: 10px; }
-            /* 宿主页会重置裸链接的字号字体，让「帮助：」偏高，这里用 font: inherit 对齐 */
+            /* 宿主页会重置裸链接的字号与字体，导致「帮助：」偏高，此处用 font: inherit 对齐 */
             .fl-dl-help a { color: ${color}; text-decoration: none; font: inherit; vertical-align: baseline; }
             .fl-dl-help a:hover { text-decoration: underline; }
             .fl-dl-btn:focus-visible, .fl-dl-chip:focus-visible { outline: 2px solid ${color}; outline-offset: 2px; }
             .fl-dl-files { max-height: 320px; overflow-y: auto; margin: 0 -10px; padding: 0 10px; border-top: 1px solid #e6e8eb; }
             .fl-dl-file-count { font-size: 12.5px; color: #6b7078; margin-bottom: 6px; font-weight: 600; }
-            /* 左右各外扩 10px 再由 padding 抵消，让 hover 底色与列表上下通栏边线同宽同齐 */
+            /* 左右各外扩 10px 后由 padding 抵消，使 hover 底色与列表上下通栏边线同宽对齐 */
             .fl-dl-file-row { display: flex; align-items: center; gap: 10px; margin: 0 -10px; padding: 8px 20px; transition: background 180ms; }
             .fl-dl-file-row:hover { background: #f2f4f7; }
             .fl-dl-file-name { flex: 0 0 200px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; color: #111; }
@@ -2535,7 +2700,7 @@
             .fl-mark { font-size: 16px; font-weight: 700; line-height: 1; }
             .fl-mark.ok { color: #518c17; }
             .fl-mark.no { color: #cc3235; }
-            /* 灰行只压名字、大小、状态，原因那格保持清楚，用户要读的就是它 */
+            /* 灰行仅弱化名称、大小与状态，原因单元格保持清晰，因其为用户主要阅读内容 */
             .fl-dl-gray .fl-dl-file-name, .fl-dl-gray .fl-dl-file-size, .fl-dl-gray .fl-dl-file-status { opacity: 0.45; }
             .fl-dl-gray .fl-dl-file-link { color: #cc3235; }
             .fl-dl-section { margin: 0 -10px; padding: 14px 10px; border-top: 1px solid #e6e8eb; }
@@ -2586,7 +2751,7 @@
             }
             .swal2-popup:not(.swal2-hide) { animation: ferrylinkDrop 0.42s cubic-bezier(.22,.61,.36,1) both; }
             .fl-popup-flip:not(.swal2-hide) { animation: ferrylinkFlip 0.45s cubic-bezier(.22,.61,.36,1) both; transform-origin: center; }
-            /* 系统开启减少动态效果时不播入场动画 */
+            /* 系统启用减少动态效果时不播放入场动画 */
             @media (prefers-reduced-motion: reduce) {
                 .swal2-popup:not(.swal2-hide), .fl-popup-flip:not(.swal2-hide) { animation: none; }
             }
@@ -2764,7 +2929,7 @@
                 else $toolWrap.prepend($btn);
                 return true;
             }, () => !!this.detectPage());
-            // 分享页等点击再读，避免只打开页面就落库
+            // 分享页在点击后再读取，避免仅打开页面即写入存储
             if (pageNum !== 'share') this.setBDUSS();
             this.addPageListener();
         },
@@ -2835,7 +3000,7 @@
             base.tipLoading('已打开百度授权页，正在等待授权完成…');
             GM_openInTab(panInfo.pcs[3], {active: false, insert: true, setParent: true});
             let token = await waitForToken();
-            // 授权页可能刚好在超时后才写入，再读一次
+            // 授权页可能在超时后才写入，随后再读取一次
             if (!token) token = base.getValue('baidu_access_token');
             return saveToken(token);
         },
@@ -2916,7 +3081,7 @@
                     return true;
                 });
 
-                // 百度 fsids 上限 100，取 50 留余量
+                // 百度 fsids 上限 100，取 50 预留余量
                 const BATCH = 50;
                 let returnedCount = 0, refreshed = false, anyMarked = false;
                 for (let i = 0; i < pending.length; i += BATCH) {
@@ -2946,7 +3111,7 @@
                         batch.forEach(x => { x.dlink = reason; });
                         anyMarked = true;
                     } else if (!Array.isArray(res.list)) {
-                        // 百度会把错误说明塞进 list（如大文件要 SVIP），不重试
+                        // 百度会将错误说明放入 list（如大文件需 SVIP），不重试
                         const text = typeof res.list === 'string' && res.list ? res.list : '该文件未返回下载链接';
                         batch.forEach(x => { x.dlink = text; });
                         anyMarked = true;
@@ -2999,7 +3164,7 @@
             let m = /^\/s\/([^/?#]+)/.exec(location.pathname);
             return { pick: pick, list: list, sekey: sekey, surl: m ? m[1] : '', hasDump: !!has };
         },
-        // 要带页面来源，用页面 fetch 发
+        // 需携带页面来源，使用页面 fetch 发送
         _shareRequest(url, method, body) {
             let scope = (typeof unsafeWindow !== 'undefined' && unsafeWindow) ? unsafeWindow : window;
             let toJson = (t) => {
@@ -3014,13 +3179,13 @@
                     opt.headers = { 'Content-Type': 'application/x-www-form-urlencoded' };
                     opt.body = body;
                 }
-                // 卡住会占死单飞位，到点自己断
+                // 阻塞会长期占用单飞位，到时自动中断
                 let ctrl = new AbortController();
                 opt.signal = ctrl.signal;
                 let timer = setTimeout(() => ctrl.abort(), 20000);
                 return scope.fetch(url, opt).then(r => r.text()).then(t => { clearTimeout(timer); return toJson(t); }).catch((e) => {
                     clearTimeout(timer);
-                    // POST 可能已被收下，重发等于提交两次
+                    // POST 可能已被接收，重发将导致重复提交
                     if (method !== 'GET') throw new Error(e && e.name === 'AbortError' ? '请求超时，请稍后重试' : ((e && e.message) || '请求超时或失败，请稍后重试'));
                     return Promise.resolve(base.get(url)).then(toJson);
                 });
@@ -3036,12 +3201,12 @@
             }
             return '';
         },
-        // 自己的分享有「取消分享」，不挂按钮
+        // 自建的分享存在「取消分享」，不挂载按钮
         _shareIsMine() {
             let bars = document.querySelectorAll('.share-header-bar, .module-share-top-bar, .module-share-bottom-bar');
             return Array.from(bars).some(b => Array.from(b.querySelectorAll('button, a')).some(el => /^取消分享$/.test((el.textContent || '').trim())));
         },
-        // data-file-key 就是 fs_id
+        // data-file-key 即 fs_id
         _shareChecked() {
             let rows = document.querySelectorAll('.JS-list-view-item[data-file-key]');
             if (!rows.length) return null;
@@ -3053,7 +3218,7 @@
             });
             return picked;
         },
-        // 读不到返回 null，跟「确实没勾」区分开
+        // 无法读取时返回 null，以区别于「确实未勾选」
         _shareSelected() {
             let scope = (typeof unsafeWindow !== 'undefined' && unsafeWindow) ? unsafeWindow : window;
             let ctx = null;
@@ -3075,22 +3240,22 @@
             const fail = (msg) => { Swal.close(); base.renderErrorPanel(msg, this); };
             if (!ref.surl) return fail('读不到分享标识，请刷新页面后重试');
             if (!ref.hasDump) return fail('读不到页面信息（locals 未就绪），请刷新页面后重试');
-            // 只有明确未登录才拦，字段缺失交给接口报错
+            // 仅在明确未登录时拦截，字段缺失交由接口报错
             if (ref.pick('loginstate') === '0') return fail('分享页下载需要登录百度网盘，请登录后重试');
             if (!ref.pick('shareid') || !ref.pick('share_uk')) return fail('页面里的分享标识不完整，请刷新页面后重试');
             let read = this._shareSelected();
             let meta = {};
             ref.list.forEach(v => { if (v && v.fs_id !== undefined && v.fs_id !== null) meta[String(v.fs_id)] = v; });
             let picked = (read || []).map(v => Object.assign({}, v, meta[String(v.fs_id)] || {}));
-            // 认错了只会多提示，不会多下文件
+            // 误判仅增加提示，不会多下载文件
             let hasPicker = !!(document.querySelector('.JS-list-view-item .wp-checkbox, .JS-list-view-item input[type=checkbox]'));
-            // 单文件页没勾选框，直接用清单里那一个
+            // 单文件页无勾选框，直接采用清单中的唯一项
             if (!picked.length && ref.list.length === 1 && !hasPicker) picked = ref.list;
-            // 多文件又没勾选框：不猜，明说
+            // 多文件且无勾选框：不猜测，明确提示
             if (!picked.length && !hasPicker && ref.list.length > 1) return fail('页面上没有勾选框，请刷新页面或换用支持的分享版式');
             if (!picked.length && read === null) return fail('读不到页面的勾选状态，请刷新页面后重试');
             if (!picked.length) { Swal.close(); base.renderDownloadPanel([], this); return; }
-            // 类型只能来自页面清单，填不到就别猜
+            // 类型仅来自页面清单，无法获取时不作猜测
             if (picked.some(v => v && (v.isdir == null || v.isdir === ''))) return fail('读不到文件类型，请刷新页面后重试');
             let files = picked.filter(v => v && +v.isdir !== 1);
             if (!files.length) { Swal.close(); message.error('提示：分享页只支持文件，请勾选文件后再试！'); return; }
@@ -3147,7 +3312,7 @@
             base.renderDownloadPanel(this.normalizeList(rows, true), this);
         },
         normalizeList(list, noAuth) {
-            // 分享直链不需要授权，别贴个人令牌
+            // 分享直链无需授权，勿附加个人令牌
             let token = noAuth ? '' : base.getValue('baidu_access_token');
             return list.map(v => {
                 let dlink = '';
@@ -3255,7 +3420,7 @@
         site: 'ali',
         convertLinkToAria(link, filename, ua) {
                     filename = base.fixFilename(filename);
-                    // 阿里 CDN 没浏览器 UA 就 403，命令也得带头
+                    // 阿里 CDN 缺少浏览器 UA 将返回 403，命令行亦须携带该头
                     return encodeURIComponent(`aria2c "${link}" --out "${filename}" -x 16 -s 16 -k 1M --header "Referer: ${location.origin}/" --header "User-Agent: ${ua || navigator.userAgent}"`);
                 },
         convertLinkToBC(link, filename, ua) {
@@ -3267,7 +3432,7 @@
         convertLinkToCurl(link, filename, ua) {
             let terminal = base.settingChoice('setting_terminal_type');
             filename = base.fixFilename(filename);
-            // -e 带 Referer：域名会迁移，写死 aliyundrive.com 在 alipan.com 上会 403
+            // -e 携带 Referer：域名会迁移，硬编码 aliyundrive.com 在 alipan.com 上会返回 403
             return encodeURIComponent(`${terminal !== 'wp' ? 'curl' : 'curl.exe'} -L -C - "${link}" -o "${filename}" -e "${location.origin}/" -A "${ua || navigator.userAgent}"`);
         },
         addPageListener() {
@@ -3675,8 +3840,8 @@
             let cookie = this._getAuthCookie();
             let cookieStr = cookie ? ` --header "Cookie: ${cookie}"` : '';
             let uaStr = ` --header "User-Agent: ${navigator.userAgent}"`;
-            // 迅雷多 Range 会断开，aria2 只能单线程
-            // 迅雷 CDN 认 cookie + UA，缺一个就断连
+            // 迅雷多 Range 会断开，aria2 仅可单线程
+            // 迅雷 CDN 校验 cookie 与 UA，缺一则断连
             return encodeURIComponent(`aria2c "${link}" --out "${filename}" -x 1 -s 1${cookieStr}${uaStr}`);
         },
         convertLinkToBC(link, filename, ua) {
@@ -3854,7 +4019,7 @@
                 if (res.web_content_link) {
                     let mediaLink = '';
                     if (Array.isArray(res.medias) && res.medias.length > 0) {
-                        // 优先非原始画质，否则取第一条
+                        // 优先非原始画质，否则取首条
                         let media = res.medias.find(m => m && m.link && m.link.url && m.media_name !== '原始画质') || res.medias[0];
                         if (media && media.link && media.link.url) {
                             mediaLink = media.link.url;
@@ -4037,7 +4202,7 @@
                 let files = this.normalizeList(selectedFiles);
                 let blocked = folders.concat(files.filter(f => base._shareBlocked(f)));
                 if (blocked.length) await base._showShareBlocked(blocked);
-                // 文件夹留在面板由用户自行移除
+                // 文件夹保留在面板中，由用户自行移除
                 files = files.concat(folders);
                 base.renderDownloadPanel(files, this);
                 return;
@@ -4169,7 +4334,7 @@
             this.addButton();
             base.createTip();
             base.registerMenuCommand();
-            // 路由互切时须重判页型
+            // 路由互切时须重新判定页型
             window.addEventListener('popstate', () => {
                 const now = this.detectPage();
                 if (now === pageNum) return;
@@ -4186,7 +4351,7 @@
             return encodeURIComponent(`aria2c "${link}" --out "${filename}" --header "User-Agent: ${panInfo.ua}" --header "Cookie: ${String(document.cookie).replace(/[\\"`$]/g, '')}"`);
         },
         convertLinkToBC(link, filename, ua) {
-            // 只带 __pus/__puus 会 412，要给完整 cookie
+            // 仅携带 __pus/__puus 会返回 412，须提供完整 cookie
             return base._bc(link, filename, {
                 'Referer': `${location.origin}/`,
                 'User-Agent': ua || navigator.userAgent,
@@ -4217,7 +4382,7 @@
                 return true;
             }, () => this.detectPage() === 'home');
         },
-        // 夸克不给 token 就派到限速节点，约 30KB/s
+        // 夸克未提供 token 时会分配至限速节点，约 30KB/s
         async getAccelToken() {
             const now = Date.now();
             const cached = base.getValue('quark_accel_token');
@@ -4341,7 +4506,7 @@
             }
         },
         detectPage() {
-            // pathname 恒为 /list，靠 hash 判页；#/ 也是落地路由
+            // pathname 恒为 /list，依 hash 判定页面；#/ 亦为落地路由
             let hash = location.hash || '';
             if (!hash || hash === '#/' || /^#\/list\/all(?:$|[?/])/.test(hash)) return 'home';
             return '';
@@ -4445,7 +4610,7 @@
                         };
                     }
                 }
-                // 移动云盘把 linkID 挂在页面根实例上，别的函数拿不到
+                // 移动云盘将 linkID 挂载于页面根实例，其他函数无法获取
                 let vueDom = null;
                 try { vueDom = document.querySelector('.home-page').__vue__ || null; } catch (e) { }
                 let linkId = (vueDom && vueDom.linkID) || '';
@@ -4713,7 +4878,7 @@
                 $('.ctfile-button.fl-button').remove();
             });
         },
-        // 分享页 /f/<id> 与目录页 /d/<id>，提取码都在 ?p=
+        // 分享页 /f/<id> 与目录页 /d/<id>，提取码均位于 ?p=
         _shareRef() {
             let m = /^\/(f|d)\/([^/?#]+)/.exec(location.pathname);
             let pass = '';
@@ -4721,7 +4886,7 @@
             if (!pass && m) pass = this._localPass('passcode', m[2]);
             return { type: m ? m[1] : '', id: m ? m[2] : '', pass };
         },
-        // 提取码与通行证都由页面写在本地，按 :<分享 id> 后缀找
+        // 提取码与通行证均由页面写入本地存储，按 :<分享 id> 后缀查找
         _localPass(prefix, id) {
             let tail = ':' + id;
             for (let i = 0; i < localStorage.length; i++) {
@@ -4743,7 +4908,7 @@
             if (!ref.id) return this.detectPage() === 'drive' ? this._driveLink() : base.renderErrorPanel('仅支持文件分享页、目录页与个人网盘页', this);
             return ref.type === 'd' ? this._dirLink(ref) : this._fileLink(ref);
         },
-        // 扩展后台发的请求没有来源，得从页面上下文发
+        // 扩展后台发出的请求缺少来源，须从页面上下文发送
         async _drivePost(path, body) {
             let tk = '';
             try { tk = sessionStorage.getItem('ctfile_basic_token') || ''; } catch (e) { }
@@ -4763,7 +4928,7 @@
             }
             return base.post(url, body, headers);
         },
-        // 先试 stream，拿不到再走授权链路
+        // 先尝试 stream，失败后再走授权链路
         async _driveUrls(space, items) {
             let ws = space.id || space.workspace_id || space.space_id;
             let out = {};
@@ -4852,7 +5017,7 @@
             } catch (e) {
                 console.warn('[FerryLink] ctfile 直链接口失败，改走下载链路：', e && e.message);
             }
-            // 无签名的 ctcontents 地址打不开，继续找别的路
+            // 无签名的 ctcontents 地址不可用，继续查找其他方式
             let gotReal = Object.keys(byId).some(k => byId[k] && !this._deadLink(byId[k]));
             if (!gotReal) {
                 let alt = {};
@@ -4869,7 +5034,7 @@
                 return this._fileRow({ file_name: this._name(it), file_size: it.size || it.file_size || it.size_bytes }, link, it);
             });
             if (list.every(f => !f.dlink || this._deadLink(f.dlink))) {
-                // 签名与请求头都算临时凭证，回显前按字段打码
+                // 签名与请求头均属临时凭证，回显前按字段脱敏
                 let raw = String(JSON.stringify(this._lastFetch || this._lastList || dl || {}, (k, v) => {
                     if (typeof v === 'string') {
                         if (/(sign|token|cookie|auth|secret|passwd|password|pwd|session|jwt|apikey|credential)/i.test(k)) return '…';
@@ -4885,8 +5050,8 @@
             }
             base.renderDownloadPanel(list, this);
         },
-        // orderby 只认服务端枚举，值不对就整页空，所以逐个试
-        // 页面那条请求的参数最准，只改分页
+        // orderby 仅接受服务端枚举值，取值错误将返回空页，故逐一尝试
+        // 页面请求的参数最准确，仅修改分页
         _driveReplay(root) {
             if (!driveTrace.url || !driveTrace.body) return null;
             try {
@@ -4900,7 +5065,7 @@
                 return null;
             }
         },
-        // 根目录不是 '0'，先问出真实 folder id
+        // 根目录不为 '0'，须先查询真实 folder id
         async _driveRoot(space) {
             let ws = space.id || space.workspace_id || space.space_id;
             let pick = (o) => {
@@ -4970,7 +5135,7 @@
             console.warn('[FerryLink] ctfile 列表始终为空：', space);
             return [];
         },
-        // 文件夹在城通用 fid 首字母 d 标记，没有别的字段可依赖
+        // 文件夹在城通以 fid 首字母 d 标记，无其他字段可依赖
         _isDriveFile(it) {
             let raw = String((it && (it.fid || it.file_id || it.id)) || '');
             if (!raw || /^d/.test(raw)) return false;
@@ -4990,7 +5155,7 @@
             let m = location.hash.match(/#\/(?:public|private)\/(\d+)/);
             return m ? m[1] : '0';
         },
-        // 无签名地址打不开，带 cts/ctk/chk 的才是真直链
+        // 无签名地址不可用，携带 cts/ctk/chk 的方为真实直链
         _deadLink(u) {
             let v = String(u || '');
             if (!v) return true;
@@ -5011,7 +5176,7 @@
             $('[aria-selected="true"], .is-selected, .selected, .is-checked').each(function () { push(this); });
             return names.slice(0, 40);
         },
-        // 文件数组在 data 里，字段名各版本不一，几种写法都试
+        // 文件数组位于 data 中，字段名各版本不同，逐一尝试多种写法
         _driveItems(res) {
             let d = (res && res.data) || {};
             let cands = [d.results, d.files, d.items, d.list, d.rows,
@@ -5028,7 +5193,7 @@
         _name(it) {
             return (it && (it.name || it.file_name || it.filename)) || '';
         },
-        // 尺寸有字节数和 "37.92 MB" 两种写法
+        // 尺寸存在字节数与 "37.92 MB" 两种表示
         _sizeOf(v) {
             if (typeof v === 'number') return v;
             let m = String(v == null ? '' : v).match(/^([\d.]+)\s*([KMGT]?B)?/i);
@@ -5088,7 +5253,7 @@
             }
             return rows;
         },
-        // 后台直发缺 Origin 会被拒，改在页面内发
+        // 后台直接发送缺少 Origin 会被拒绝，改为在页面内发送
         async _linkOf(context, verifycode, original) {
             let body = { context: context, mb: 0, app: 0, verifycode: String(verifycode || ''), original_file: original };
             let pw = (typeof unsafeWindow !== 'undefined' && unsafeWindow) ? unsafeWindow : window;
@@ -5151,7 +5316,7 @@
             let m = /^\/(f|d)\//.exec(location.pathname);
             if (m) return m[1] === 'd' ? 'dir' : 'file';
             if (/#\/(public|private)/.test(location.hash)) return 'drive';
-            // 页面脚本晚一步才补上 hash，域名已经能说明是个人网盘
+            // 页面脚本稍后才补充 hash，域名已足以表明为个人网盘
             if (/(^|\.)drive\.ctfile\.com$/.test(location.host)) return 'drive';
             return '';
         },
@@ -5231,7 +5396,7 @@
                 return false;
             }
         },
-        // 视频接口仅校验扩展名，大文件临时改 .mp4 取链
+        // 视频接口仅校验扩展名，大文件可临时改为 .mp4 取链
         async _bigFileUrl(item, token) {
             let name = item.fileName || '';
             let renamed = false;
@@ -5373,7 +5538,7 @@
                 }
                 if (!anchor) return false;
                 $(anchor).before($button);
-                // 分类页容器无 gap，补外边距
+                // 分类页容器无 gap，补充外边距
                 let style = getComputedStyle(anchor.parentElement);
                 let hasGap = style.display === 'flex' && parseFloat(style.gap) > 0;
                 $button.css('margin-right', hasGap ? '0' : '16px');
@@ -5429,7 +5594,7 @@
             }
         }
     };
-    // document-start 时 DOM 未就绪，等 DOMContentLoaded 再初始化
+    // document-start 时 DOM 尚未就绪，待 DOMContentLoaded 后再初始化
     const startInit = () => main.init();
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', startInit, { once: true });
