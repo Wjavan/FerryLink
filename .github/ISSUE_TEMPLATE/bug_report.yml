@@ -39,6 +39,7 @@ body:
         - 夸克网盘
         - 移动云盘
         - 城通网盘
+        - 光鸭云盘
         - 其他 / 不确定
     validations:
       required: false
