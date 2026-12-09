@@ -598,6 +598,7 @@
                                             }
                                             const err = new Error(msg);
                                             err.detail = detail;
+                                            err.code = parsed ? (parsed.code || parsed.status) : undefined;
                                             reject(err);
                                             return;
                                         }
@@ -4397,7 +4398,7 @@
                     "conversation_id": "300000" + time,
                     "conversation_type": 3,
                     "msg_id": time + "000"
-                }, {"content-type": "application/json;charset=utf-8", "Cookie": String(document.cookie), "User-Agent": panInfo.ua});
+                }, {"content-type": "application/json;charset=utf-8", "User-Agent": panInfo.ua});
                 if (res && res.code === 0 && res.data && res.data.token) {
                     base.setValue('quark_accel_token', res.data);
                     return res.data.token;
@@ -4419,11 +4420,19 @@
             });
             if (pageNum === 'home') {
                 let token = await this.getAccelToken();
-                let res = await base.post(panInfo.pcs[0], {
+                let res;
+                try {
+                    res = await base.post(panInfo.pcs[0], {
                     "fids": fids,
                     "speedup_session": "",
                     "token": token
-                }, {"content-type": "application/json;charset=utf-8", "Cookie": String(document.cookie), "user-agent": panInfo.ua});
+                    }, {"content-type": "application/json;charset=utf-8", "user-agent": panInfo.ua});
+                } catch (e) {
+                    if (e && e.code === 31001) {
+                        Swal.close(); return message.error('提示：请先登录网盘！');
+                    }
+                    throw e;
+                }
                 if (res.code === 31001) {
                     Swal.close(); return message.error('提示：请先登录网盘！');
                 }
