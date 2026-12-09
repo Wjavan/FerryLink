@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name              FerryLink
 // @namespace         https://github.com/Wjavan/FerryLink
-// @version           1.7.2
+// @version           1.7.3
 // @author            Wjavan
 // @description       支持百度/阿里/天翼/迅雷/夸克/移动/城通/光鸭网盘直链下载。支持 HTTP/JSON-RPC/cURL，推送至 IDM/XDM/XDown/Aria2/BitComet/Motrix/终端。基于油小猴(youxiaohou.com)的网盘直链下载助手修改。
 // @copyright         © 2026 Wjavan
@@ -3686,6 +3686,9 @@
             accessToken && base.setStorage('accessToken', accessToken);
             return accessToken;
         },
+        _clearToken() {
+            base.deleteValue('accessToken');
+        },
         async getFileUrlByOnce(item, index, token) {
             try {
                 if (item.downloadUrl) return {
@@ -3709,10 +3712,11 @@
                         index,
                         downloadUrl: res.fileDownloadUrl
                     };
-                } else if (res.errorCode === 'InvalidSessionKey') {
+                } else if (res.errorCode === 'InvalidSessionKey' || res.errorCode === 'InvalidAccessToken') {
                     return {
                         index,
-                        downloadUrl: '提示：请先登录网盘！'
+                        downloadUrl: '提示：请先登录网盘！',
+                        authFailed: true
                     };
                     return {
                         index,
@@ -3741,13 +3745,22 @@
                     }
             let token = base.getStorage('accessToken') || await this.getToken();
             if (!token) {
-                Swal.close(); return message.error('提示：请先登录网盘！');
+                Swal.close(); return message.error('提示：登录凭证获取失败，请刷新页面后重试！');
             }
             let queue = [];
             selectedFiles.forEach((item, index) => {
                 queue.push(this.getFileUrlByOnce(item, index, token));
             });
-            const res = await Promise.all(queue);
+            let res = await Promise.all(queue);
+            const stale = res.filter(val => val.authFailed);
+            if (stale.length) {
+                try { this._clearToken(); } catch (e) { /* 清理失败时仍尝试取新凭证 */ }
+                try { token = await this.getToken(); } catch (e) { token = null; }
+                if (token) {
+                    const retry = await Promise.all(stale.map(val => this.getFileUrlByOnce(selectedFiles[val.index], val.index, token)));
+                    retry.forEach(val => { res[val.index] = val; });
+                }
+            }
             res.forEach(val => {
                 selectedFiles[val.index].downloadUrl = val.downloadUrl;
             });
