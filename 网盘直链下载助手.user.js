@@ -4362,7 +4362,7 @@
         convertLinkToCurl(link, filename, ua) {
             let terminal = base.settingChoice('setting_terminal_type');
             filename = base.fixFilename(filename);
-            return encodeURIComponent(`${terminal !== 'wp' ? 'curl' : 'curl.exe'} -L -C - "${link}" -o "${filename}" -A "${panInfo.ua}" -b "${String(document.cookie).replace(/[\\"`$]/g, '')}"`);
+            return encodeURIComponent(`${terminal !== 'wp' ? 'curl' : 'curl.exe'} -L "${link}" -o "${filename}" -A "${panInfo.ua}" -b "${String(document.cookie).replace(/[\\"`$]/g, '')}" -r 0-`);
         },
         addPageListener() {
             if (this._listenerBound) return;
