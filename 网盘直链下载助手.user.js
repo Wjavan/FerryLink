@@ -1952,23 +1952,25 @@
             const pid = downloadState.protocol;
             if (pid === 'idm') {
                 $btn.text('正在推送 ' + files.length + ' 个任务至 IDM…').prop('disabled', true);
-                let ok = 0, fail = 0, rejected = '', stopped = false;
+                let ok = 0, fail = 0, rejected = '', stopped = false, noCid = false;
                 for (let f of files) {
                     const $cell = $scope.find('.fl-dl-file-status[data-status-index="' + f._idx + '"]');
                     let r;
                     try {
-                        r = stopped ? { ok: false, kind: 'down' } : await base.sendLinkToIDM(f.dlink, f.filename, f.rawSize || 0, base._cdnHeaders(f.dlink));
+                        r = stopped ? { ok: false, kind: 'noreply' } : await base.sendLinkToIDM(f.dlink, f.filename, f.rawSize || 0, base._cdnHeaders(f.dlink));
                     } catch (e) {
                         r = { ok: false, kind: 'error' };
                     }
                     if (r.ok) { ok++; $cell.html(MARK_OK); continue; }
                     fail++; $cell.html(MARK_NO);
                     if (r.kind === 'reject') rejected = r.state;
-                    if (r.kind === 'down') { rejected = ''; stopped = true; }   // 整批断掉，拒收提示会带偏
+                    // 编号无活动连接或无回执：整批停止，避免误报拒收
+                    if (r.kind === 'nocid' || r.kind === 'noreply') { rejected = ''; stopped = true; noCid = noCid || r.kind === 'nocid'; }
                 }
                 $btn.text('推送完成：成功 ' + ok + '，失败 ' + fail);
                 if (fail > 0) {
-                    const why = rejected ? 'IDM 拒收任务（状态 ' + rejected + '），请反馈脚本版本'
+                    const why = ok === 0 && noCid ? 'IDM 编号 ' + base._idmId() + ' 没有连接，请打开装有 IDM 插件的浏览器'
+                        : rejected ? 'IDM 拒收任务（状态 ' + rejected + '），请反馈脚本版本'
                         : ok > 0 ? '已推送 ' + ok + ' 个，' + fail + ' 个未完成，可重试'
                         : 'IDM 未响应，请检查 IDM 浏览器插件是否启用';
                     base.panelNotice(why, ok > 0 ? 'warning' : 'error');
@@ -2267,8 +2269,9 @@
                 // 仅识别报文末尾的 3;：头部无文档，扩展亦不读取
                 const body = raw ? String(raw.text).trim() : '';
                 if (raw && raw.status === 200 && /:3;$/.test(body)) return { ok: true };
-                // 仅 404 或无响应时短路，其他非 200 状态不牵连
-                if (!raw || raw.status === 404) return { ok: false, kind: 'down' };
+                // 404：编号无活动连接；无响应：接口未回执
+                if (raw && raw.status === 404) return { ok: false, kind: 'nocid' };
+                if (!raw) return { ok: false, kind: 'noreply' };
                 if (raw.status !== 200) return { ok: false, kind: 'http' };
                 return { ok: false, kind: 'reject', state: (/:(\d+);$/.exec(body) || [])[1] || '未知' };
             });
