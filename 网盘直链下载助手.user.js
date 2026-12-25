@@ -630,21 +630,22 @@
         getFinalUrl(url, headers) {
             headers = Object.assign({ 'Referer': location.origin }, headers);
             return new Promise((resolve, reject) => {
+                const retryWithGet = () => {
+                    GM_xmlhttpRequest({
+                        method: "GET", url,
+                        headers: Object.assign({}, headers, { 'Range': 'bytes=0-0' }),
+                        timeout: 10000,
+                        ontimeout: () => { reject(new Error('请求超时（10s）')); },
+                        onload: (res) => { resolve(res.finalUrl || url); },
+                        onerror: () => { resolve(url); }
+                    });
+                };
                 GM_xmlhttpRequest({
                     method: "HEAD", url, headers,
                     timeout: 10000,
-                    ontimeout: () => { reject(new Error('请求超时（10s）')); },
+                    ontimeout: retryWithGet,
                     onload: (res) => { resolve(res.finalUrl || url); },
-                    onerror: () => {
-                        GM_xmlhttpRequest({
-                            method: "GET", url,
-                            headers: Object.assign({}, headers, { 'Range': 'bytes=0-0' }),
-                            timeout: 10000,
-                            ontimeout: () => { reject(new Error('请求超时（10s）')); },
-                            onload: (res) => { resolve(res.finalUrl || url); },
-                            onerror: () => { resolve(url); }
-                        });
-                    }
+                    onerror: retryWithGet
                 });
             });
         },
@@ -3750,7 +3751,7 @@
                     }
             let token = base.getStorage('accessToken') || await this.getToken();
             if (!token) {
-                Swal.close(); return message.error('提示：登录凭证获取失败，请刷新页面后重试！');
+                Swal.close(); return message.error('提示：无法获取登录凭证，请检查登录状态后重试！');
             }
             let queue = [];
             selectedFiles.forEach((item, index) => {
@@ -3832,7 +3833,7 @@
             panInfo = LOCAL_CONFIG.tianyi;
             Object.freeze && Object.freeze(panInfo);
             this.addButton();
-            this.getToken();
+            this.getToken().catch(() => {});
             base.createTip();
             base.registerMenuCommand();
         }
