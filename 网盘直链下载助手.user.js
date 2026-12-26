@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name              FerryLink
 // @namespace         https://github.com/Wjavan/FerryLink
-// @version           1.7.3
+// @version           1.7.4
 // @author            Wjavan
-// @description       支持百度/阿里/天翼/迅雷/夸克/移动/城通/光鸭网盘直链下载。支持 HTTP/JSON-RPC/cURL，推送至 IDM/XDM/XDown/Aria2/BitComet/Motrix/终端。基于油小猴(youxiaohou.com)的网盘直链下载助手修改。
+// @description       支持百度/阿里/天翼/迅雷/夸克/移动/城通/光鸭网盘直链下载。支持 HTTP/JSON-RPC/cURL，推送至 IDM/XDM/XDown/Aria2/BitComet/MDM/Motrix/终端。基于油小猴(youxiaohou.com)的网盘直链下载助手修改。
 // @copyright         © 2026 Wjavan
 // @license           GPL-3.0-or-later
 // @compatible        Chrome
@@ -127,6 +127,7 @@
         { id: 'xdm',      name: 'XDM'      },
         { id: 'aria2',    name: 'Aria2'    },
         { id: 'motrix',   name: 'Motrix'   },
+        { id: 'mdm',      name: 'MDM'      },
         { id: 'xdown',    name: 'XDown'    },
         { id: 'bitcomet', name: 'BitComet' },
         { id: 'term',     name: '终端'     },
@@ -138,7 +139,7 @@
     //   idm    本地 HTTP API   IDM 内置接口 1001
     //   xdm    本地 HTTP API   XDM 本机接口
     //   transcode 转码        备用视频链路，直链不可用或过慢时可选
-    //   rpc    JSON-RPC        aria2/Motrix 的 6800 端口
+    //   rpc    JSON-RPC        Aria2/MDM/Motrix 的 JSON-RPC 接口
     //   curl   cURL            命令行
     //   aria2c Aria2c          命令行
     //   bc     BC              bc:// 调起本机客户端
@@ -161,6 +162,7 @@
         term:     [{ id: 'curl',   name: 'cURL',          group: 'cli',  act: 'copy' },
                    { id: 'aria2c', name: 'Aria2c',        group: 'cli',  act: 'copy' }],
     };
+    PROTOCOLS.mdm = [{ id: 'rpc', name: 'JSON-RPC', group: 'api', act: 'push' }];
 
     // 四类：直接 GET、推送至本机接口、生成命令行、调用 URI
     const PROTO_GROUPS = [
@@ -174,7 +176,7 @@
         transcode: '备用视频链路；直链不可用或过慢时可选',
         idm:    '通过 IDM 本地 HTTP 接口（127.0.0.1:1001）推送任务，需 IDM 已启动且浏览器扩展已注册 client',
         xdm:    '推送至 XDM 本机接口（127.0.0.1:8597），无需浏览器扩展，未运行时自动调起',
-        rpc:    '通过 Aria2/Motrix 的 JSON-RPC 接口（HTTP 6800 端口）推送任务，需已开启 RPC',
+        rpc:    '通过 Aria2/Motrix/MDM 的 JSON-RPC 接口推送任务，需已在客户端开启 RPC',
         curl:   '生成 curl 命令行，适合 Linux/macOS 终端',
         aria2c: '生成 aria2c 命令行，适合终端或脚本',
         bc:     '复制 bc:// 地址：粘贴到 BitComet「文件→打开 URL」或地址栏即可调起客户端下载；无需配置端口，需本机已安装 BitComet',
@@ -511,6 +513,11 @@
             rpc.url = `${rpc.domain}:${rpc.port}${rpc.path}`;
             return rpc;
         },
+        rpcAuthHint(response) {
+            return response?.jsonrpc === '2.0' && /^unauthorized$/i.test(String(response.error?.message || '').trim())
+                ? 'RPC 密钥错误：请检查「Aria 配置」中的密钥是否正确。'
+                : '';
+        },
         safeRpcFilename(name) {
             let s = String(name || '')
                 .replace(/[\x00-\x1F\x7F]/g, '')
@@ -598,6 +605,7 @@
                                             }
                                             const err = new Error(msg);
                                             err.detail = detail;
+                                            err.rpcResponse = parsed;
                                             err.code = parsed ? (parsed.code || parsed.status) : undefined;
                                             reject(err);
                                             return;
@@ -798,9 +806,16 @@
         },
         showRPCSetting(fromSetting) {
             const dom = `<div>
-                <div class="fl-dl-warning-bar" style="display:block">本页配置 Aria2 / Motrix 的 JSON-RPC 参数：Aria2 默认端口 6800、Motrix 默认 16800，按实际运行的客户端填写即可。</div>
+                <div class="fl-dl-intro fl-rpc-intro">
+                    <div>本页配置 Aria2 / Motrix / MDM 的 JSON-RPC 参数。</div>
+                    <div class="fl-rpc-ports">
+                        <span>默认端口：</span>
+                        <span>Aria2 / MDM <b>6800</b>；</span>
+                        <span>Motrix <b>16800</b></span>
+                    </div>
+                </div>
                 <label class="fl-setting-label"><div class="fl-label">RPC主机</div><input type="text" placeholder="主机地址，需带上http(s)://" class="fl-input listener-domain" value="${base.esc(base.getValue('setting_rpc_domain'))}"></label>
-                <label class="fl-setting-label"><div class="fl-label">RPC端口</div><input type="text" placeholder="端口号，例如：Motrix为16800" class="fl-input listener-port" value="${base.esc(base.getValue('setting_rpc_port'))}"></label>
+                <label class="fl-setting-label"><div class="fl-label">RPC端口</div><input type="text" placeholder="端口号" class="fl-input listener-port" value="${base.esc(base.getValue('setting_rpc_port'))}"></label>
                 <label class="fl-setting-label"><div class="fl-label">RPC路径</div><input type="text" placeholder="路径，默认为/jsonrpc" class="fl-input listener-path" value="${base.esc(base.getValue('setting_rpc_path'))}"></label>
                 <label class="fl-setting-label"><div class="fl-label">RPC密钥</div><input type="password" autocomplete="off" placeholder="无密钥无需填写" class="fl-input listener-token" value="${base.esc(base.getValue('setting_rpc_token'))}"></label>
                 <label class="fl-setting-label"><div class="fl-label">保存路径</div><input type="text" placeholder="留空则使用下载器默认目录；Windows 请填完整路径，如 C:\\Downloads" class="fl-input listener-dir" value="${base.esc(base.getValue('setting_rpc_dir'))}"></label>
@@ -1014,10 +1029,12 @@
                 $btn.prop('disabled', false).text('测试连接');
             });
             doc.on('click', '.listener-reset-rpc', () => {
-                if (!window.confirm('将重置所有 Aria2 / Motrix 配置为默认值？当前自定义设置会被覆盖。')) return;
-                ['setting_rpc_domain', 'setting_rpc_port', 'setting_rpc_path', 'setting_rpc_token', 'setting_rpc_dir']
-                    .forEach(k => base.setValue(k, base.rpcDefaults[k.slice('setting_rpc_'.length).toLowerCase()]));
-                base.panelNotice('Aria2 / Motrix 配置已恢复默认', 'success');
+                if (!window.confirm('将重置共用的 Aria 配置为默认值？当前自定义设置会被覆盖。')) return;
+                Object.entries(base.rpcDefaults).forEach(([field, value]) => {
+                    base.setValue('setting_rpc_' + field, value);
+                    $('.listener-' + field).val(value);
+                });
+                base.panelNotice('Aria 配置已恢复默认', 'success');
             });
             doc.on('click', '.listener-reset-bc', () => {
                 if (!window.confirm('将重置所有 BitComet 配置为默认值？当前自定义设置会被覆盖。')) return;
@@ -1047,13 +1064,21 @@
             const url = `${domain}:${port}${path}`;
             try {
                 const res = await base.post(url, { id: Date.now(), jsonrpc: '2.0', method: 'aria2.getVersion', params: [`token:${token || ''}`] });
-                const v = res && res.result && res.result.version;
-                if (v) base.panelNotice('连接成功！aria2 版本：' + v, 'success');
-                else base.panelNotice('Aria2 拒绝请求：' + ((res && res.error && res.error.message) || '未知错误（请检查密钥与路径）'), 'error');
+                const result = res && res.result;
+                if (result && result.version) {
+                    const feature = Array.isArray(result.enabledFeatures)
+                        ? result.enabledFeatures.find(value => /^Mister Download Manager/.test(value))
+                        : '';
+                    base.panelNotice('连接成功' + (feature ? '，' + feature : '！aria2 版本：' + result.version), 'success');
+                } else {
+                    const why = (res && res.error && res.error.message) || '';
+                    base.panelNotice(base.rpcAuthHint(res) || 'RPC 拒绝请求：' + (why || '未知错误（请检查密钥与路径）'), 'error');
+                }
             } catch (e) {
                 const why = (e && e.detail) || '';
-                if (/unauthorized/i.test(why)) {
-                    base.panelNotice('RPC密钥有误：请检查「Aria 配置」中的 RPC 密钥', 'error');
+                const authHint = base.rpcAuthHint(e?.rpcResponse);
+                if (authHint) {
+                    base.panelNotice(authHint, 'error');
                     return;
                 }
                 base.panelNotice('无法连接 RPC（' + domain + ':' + port + '）' + (why ? '：' + why : '') + '，请确认下载器已启动且 RPC 服务已开启', 'error');
@@ -2034,8 +2059,10 @@
                 }
                 $btn.text('推送完成：成功 ' + ok + '，失败 ' + fail);
                 const dirNote = dirErr ? '；' + dirErr : '';
-                if (fail > 0) base.panelNotice('部分文件推送失败，原因见各行说明' + dirNote, 'error');
-                else if (ok > 0) base.panelNotice('已推送 ' + ok + ' 个任务给 Aria2，进度请看下载器' + dirNote, dirErr ? undefined : 'success');
+                if (fail > 0) {
+                    const reason = files.length === 1 ? base._lastNotice || '推送失败' : '部分文件推送失败，原因见各行说明';
+                    base.panelNotice(reason + dirNote, 'error');
+                } else if (ok > 0) base.panelNotice('已通过 RPC 推送 ' + ok + ' 个任务，进度请看下载器' + dirNote, dirErr ? undefined : 'success');
                 setTimeout(() => { if (alive()) base._updateMainButton(); }, 4000);
             } else if (pid === 'bc-rpc') {
                 // 探活超时限制为 2s，保留激活窗口
@@ -2526,7 +2553,6 @@
             .fl-dl-btn-secondary { background: #2a2b2c; color: #c9cacc; border-color: #3f4041; }
             .fl-dl-btn-secondary:hover { background: #343536; }
             .fl-dl-btn-primary:disabled { background: #2a2b2c; color: #5b5e63; }
-            .fl-dl-warning-bar { background: #3f2226; color: #e06c75; }
             .fl-dl-toast { background: #2a2b2c; color: #e8eaed; border-color: #3f4041; }
             .fl-dl-toast-success { border-color: #67c23a; color: #95d475; }
             .fl-dl-toast-error { border-color: #f56c6c; color: #f89898; }
@@ -2534,6 +2560,7 @@
             .fl-dl-empty svg { color: #5e6165; }
             .fl-dl-intro { background: #2a2b2c; border: 1px solid #343536; color: #a8abb0; }
             .fl-dl-intro b { color: #e8eaed; }
+            .fl-rpc-ports { border-top-color: #3f4041; }
             .fl-dl-error { color: #e06c75; }
             .fl-cut-row { border-bottom-color: rgb(255 255 255 / 8%); }
             .fl-cut-size { color: #8b8e93; }
@@ -2690,6 +2717,10 @@
             .fl-dl-intro { font-size: 13px; color: #606266; line-height: 1.65; margin-bottom: 12px; padding: 10px 14px; border-radius: 8px; background: #f5f6f7; }
             .fl-dl-intro b { color: #303133; font-weight: 600; }
             .fl-dl-intro a { color: ${color}; }
+            .fl-rpc-intro { text-align: left; }
+            .fl-rpc-ports { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 18px; margin-top: 8px; padding-top: 8px; border-top: 1px solid #dfe2e6; }
+            .fl-rpc-ports > span { white-space: nowrap; }
+            .fl-rpc-ports b { margin-left: 4px; font-size: 14px; font-variant-numeric: tabular-nums; }
             .fl-dl-help { font-size: 12.5px; color: #6b7078; margin-top: 10px; }
             /* 宿主页会重置裸链接的字号与字体，导致「帮助：」偏高，此处用 font: inherit 对齐 */
             .fl-dl-help a { color: ${color}; text-decoration: none; font: inherit; vertical-align: baseline; }
@@ -2741,7 +2772,6 @@
             .fl-dl-btn-secondary:hover { background: #f5f6f7; }
             .fl-dl-btn-secondary:disabled { opacity: 0.5; cursor: not-allowed; }
             .fl-dl-error { padding: 16px; text-align: center; color: #cc3235; }
-            .fl-dl-warning-bar { background: #fef0f0; color: #cc3235; padding: 6px 12px; border-radius: 6px; font-size: 12px; margin: 8px 0; display: none; }
             .fl-dl-toast { position: fixed; top: 10vh; left: 50%; transform: translateX(-50%); z-index: 2147483647; display: flex; align-items: center; background: #fff; color: #303133; border: 1px solid #e6e8eb; padding: 12px 24px; border-radius: 8px; font-size: 15px; font-weight: 500; box-shadow: 0 4px 16px rgb(28 28 32 / 18%), 0 1px 3px rgb(28 28 32 / 12%); max-width: 80vw; }
             .fl-dl-toast span { word-break: break-all; }
             .fl-dl-toast-success { border-color: #67c23a; color: #2f7a17; }
@@ -3357,9 +3387,15 @@
             try {
                 let res = await base.post(url, rpcData, {"User-Agent": panInfo.ua}, '');
                 if (res.result) return 'success';
-                base.panelNotice('Aria2 拒绝请求：' + ((res.error && res.error.message) || '未知错误（请检查 RPC 密钥与保存路径）'));
+                const why = (res.error && res.error.message) || '';
+                base.panelNotice(base.rpcAuthHint(res) || 'RPC 拒绝请求：' + (why || '未知错误（请检查 RPC 密钥与保存路径）'));
                 return 'fail';
             } catch (e) {
+                const authHint = base.rpcAuthHint(e?.rpcResponse);
+                if (authHint) {
+                    base.panelNotice(authHint);
+                    return 'fail';
+                }
                 base.panelNotice('无法连接 RPC（' + rpc.domain + ':' + rpc.port + '）' + (e && e.message ? '：' + e.message : '') + '，请确认下载器已启动且 RPC 服务已开启');
                 return 'fail';
             }
@@ -3577,9 +3613,15 @@
                         try {
                             let res = await base.post(url, rpcData, {}, '');
                 if (res.result) return 'success';
-                base.panelNotice('Aria2 拒绝请求：' + ((res.error && res.error.message) || '未知错误（请检查 RPC 密钥与保存路径）'));
+                            const why = (res.error && res.error.message) || '';
+                            base.panelNotice(base.rpcAuthHint(res) || 'RPC 拒绝请求：' + (why || '未知错误（请检查 RPC 密钥与保存路径）'));
                 return 'fail';
             } catch (e) {
+                const authHint = base.rpcAuthHint(e?.rpcResponse);
+                if (authHint) {
+                    base.panelNotice(authHint);
+                    return 'fail';
+                }
                 base.panelNotice('无法连接 RPC（' + rpc.domain + ':' + rpc.port + '）' + (e && e.message ? '：' + e.message : '') + '，请确认下载器已启动且 RPC 服务已开启');
                 return 'fail';
             }
@@ -3800,9 +3842,15 @@
             try {
                 let res = await base.post(url, rpcData, {}, '');
                 if (res.result) return 'success';
-                base.panelNotice('Aria2 拒绝请求：' + ((res.error && res.error.message) || '未知错误（请检查 RPC 密钥与保存路径）'));
+                const why = (res.error && res.error.message) || '';
+                base.panelNotice(base.rpcAuthHint(res) || 'RPC 拒绝请求：' + (why || '未知错误（请检查 RPC 密钥与保存路径）'));
                 return 'fail';
             } catch (e) {
+                const authHint = base.rpcAuthHint(e?.rpcResponse);
+                if (authHint) {
+                    base.panelNotice(authHint);
+                    return 'fail';
+                }
                 base.panelNotice('无法连接 RPC（' + rpc.domain + ':' + rpc.port + '）' + (e && e.message ? '：' + e.message : '') + '，请确认下载器已启动且 RPC 服务已开启');
                 return 'fail';
             }
@@ -4270,9 +4318,15 @@
             try {
                 let res = await base.post(url, rpcData, {}, '');
                 if (res.result) return 'success';
-                base.panelNotice('Aria2 拒绝请求：' + ((res.error && res.error.message) || '未知错误（请检查 RPC 密钥与保存路径）'));
+                const why = (res.error && res.error.message) || '';
+                base.panelNotice(base.rpcAuthHint(res) || 'RPC 拒绝请求：' + (why || '未知错误（请检查 RPC 密钥与保存路径）'));
                 return 'fail';
             } catch (e) {
+                const authHint = base.rpcAuthHint(e?.rpcResponse);
+                if (authHint) {
+                    base.panelNotice(authHint);
+                    return 'fail';
+                }
                 base.panelNotice('无法连接 RPC（' + rpc.domain + ':' + rpc.port + '）' + (e && e.message ? '：' + e.message : '') + '，请确认下载器已启动且 RPC 服务已开启');
                 return 'fail';
             }
@@ -4505,9 +4559,15 @@
             try {
                 let res = await base.post(url, rpcData, {}, '');
                 if (res.result) return 'success';
-                base.panelNotice('Aria2 拒绝请求：' + ((res.error && res.error.message) || '未知错误（请检查 RPC 密钥与保存路径）'));
+                const why = (res.error && res.error.message) || '';
+                base.panelNotice(base.rpcAuthHint(res) || 'RPC 拒绝请求：' + (why || '未知错误（请检查 RPC 密钥与保存路径）'));
                 return 'fail';
             } catch (e) {
+                const authHint = base.rpcAuthHint(e?.rpcResponse);
+                if (authHint) {
+                    base.panelNotice(authHint);
+                    return 'fail';
+                }
                 base.panelNotice('无法连接 RPC（' + rpc.domain + ':' + rpc.port + '）' + (e && e.message ? '：' + e.message : '') + '，请确认下载器已启动且 RPC 服务已开启');
                 return 'fail';
             }
@@ -4714,9 +4774,15 @@
             try {
                 let res = await base.post(url, rpcData, {}, '');
                 if (res.result) return 'success';
-                base.panelNotice('Aria2 拒绝请求：' + ((res.error && res.error.message) || '未知错误（请检查 RPC 密钥与保存路径）'));
+                const why = (res.error && res.error.message) || '';
+                base.panelNotice(base.rpcAuthHint(res) || 'RPC 拒绝请求：' + (why || '未知错误（请检查 RPC 密钥与保存路径）'));
                 return 'fail';
             } catch (e) {
+                const authHint = base.rpcAuthHint(e?.rpcResponse);
+                if (authHint) {
+                    base.panelNotice(authHint);
+                    return 'fail';
+                }
                 base.panelNotice('无法连接 RPC（' + rpc.domain + ':' + rpc.port + '）' + (e && e.message ? '：' + e.message : '') + '，请确认下载器已启动且 RPC 服务已开启');
                 return 'fail';
             }
@@ -5333,9 +5399,15 @@
             try {
                 let res = await base.post(url, rpcData, {}, '');
                 if (res.result) return 'success';
-                base.panelNotice('Aria2 拒绝请求：' + ((res.error && res.error.message) || '未知错误（请检查 RPC 密钥与保存路径）'));
+                const why = (res.error && res.error.message) || '';
+                base.panelNotice(base.rpcAuthHint(res) || 'RPC 拒绝请求：' + (why || '未知错误（请检查 RPC 密钥与保存路径）'));
                 return 'fail';
             } catch (e) {
+                const authHint = base.rpcAuthHint(e?.rpcResponse);
+                if (authHint) {
+                    base.panelNotice(authHint);
+                    return 'fail';
+                }
                 base.panelNotice('无法连接 RPC（' + rpc.domain + ':' + rpc.port + '）' + (e && e.message ? '：' + e.message : '') + '，请确认下载器已启动且 RPC 服务已开启');
                 return 'fail';
             }
@@ -5535,9 +5607,15 @@
             try {
                 let res = await base.post(url, rpcData, {}, '');
                 if (res.result) return 'success';
-                base.panelNotice('Aria2 拒绝请求：' + ((res.error && res.error.message) || '未知错误（请检查 RPC 密钥与保存路径）'));
+                const why = (res.error && res.error.message) || '';
+                base.panelNotice(base.rpcAuthHint(res) || 'RPC 拒绝请求：' + (why || '未知错误（请检查 RPC 密钥与保存路径）'));
                 return 'fail';
             } catch (e) {
+                const authHint = base.rpcAuthHint(e?.rpcResponse);
+                if (authHint) {
+                    base.panelNotice(authHint);
+                    return 'fail';
+                }
                 base.panelNotice('无法连接 RPC（' + rpc.domain + ':' + rpc.port + '）' + (e && e.message ? '：' + e.message : '') + '，请确认下载器已启动且 RPC 服务已开启');
                 return 'fail';
             }
