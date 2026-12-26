@@ -1,6 +1,6 @@
 # 🚀 FerryLink
 
-一个免费开源的 **网盘直链下载油猴脚本**，支持 Windows / Mac / Linux，兼容 IDM、XDM、Aria2、Motrix、BitComet、XDown、终端等主流下载器。
+一个免费开源的 **网盘直链下载油猴脚本**，支持 Windows / Mac / Linux，兼容 IDM、XDM、Aria2、MDM、Motrix、BitComet、XDown、终端等主流下载器。
 
 ---
 
@@ -32,7 +32,9 @@
 | 浏览器 | 直链 / 多链下载 / 转码 |
 | IDM | 本地接口推送 |
 | XDM | 本地接口推送 |
-| Aria2 / Motrix | 命令行 / 接口推送 |
+| Aria2 | 命令行 / JSON-RPC 推送 |
+| MDM | JSON-RPC 推送，无需 MDM 浏览器插件 |
+| Motrix | 命令行 / JSON-RPC 推送 |
 | BitComet | 地址调起 / 接口推送 |
 | XDown | 直链 |
 | 终端 | cURL / aria2c 命令 |
@@ -63,7 +65,7 @@
 
 ## ⚙️ 配置说明
 
-油猴菜单 → **「设置」**，或下载面板右下角的 **「助手设置」**。可配置 Aria2 / Motrix 与 BitComet 的连接参数、IDM 客户端 ID、终端类型、主题颜色与深色模式。
+油猴菜单 → **「设置」**，或下载面板右下角的 **「助手设置」**。可配置 Aria2 / MDM / Motrix 与 BitComet 的连接参数、IDM 客户端 ID、终端类型、主题颜色与深色模式。MDM 通过 JSON-RPC 接收任务，无需 MDM 浏览器插件；Aria2 与 MDM 默认端口为 `6800`，Motrix 默认端口为 `16800`。
 
 ---
 
