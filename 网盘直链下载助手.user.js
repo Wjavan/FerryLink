@@ -72,14 +72,21 @@
 (function () {
     'use strict';
     // 依赖库加载失败会导致脚本中断，先检测缺失项
-    if (typeof $ === 'undefined' || typeof Swal === 'undefined') {
+    if (typeof $ === 'undefined' || typeof Swal === 'undefined' || typeof md5 === 'undefined') {
         const missing = [typeof $ === 'undefined' ? 'jQuery' : null,
-                         typeof Swal === 'undefined' ? 'SweetAlert2' : null]
+                         typeof Swal === 'undefined' ? 'SweetAlert2' : null,
+                         typeof md5 === 'undefined' ? 'js-md5' : null]
                          .filter(Boolean).join('、');
-        document.documentElement.appendChild(Object.assign(document.createElement('div'), {
-            textContent: 'FerryLink 依赖加载失败（缺少 ' + missing + '）。请检查网络后刷新，或从 GitHub 手动安装本地依赖版。',
-            style: 'position:fixed;top:0;left:0;right:0;z-index:2147483647;background:#cc3235;color:#fff;padding:8px 12px;font:13px/1.5 sans-serif;text-align:center'
-        }));
+        const showMissing = () => {
+            const root = document.documentElement;
+            if (!root) return;
+            root.appendChild(Object.assign(document.createElement('div'), {
+                textContent: 'FerryLink 依赖加载失败（缺少 ' + missing + '）。请检查网络与脚本管理器后刷新页面。',
+                style: 'position:fixed;top:0;left:0;right:0;z-index:2147483647;background:#cc3235;color:#fff;padding:8px 12px;font:13px/1.5 sans-serif;text-align:center'
+            }));
+        };
+        if (document.documentElement) showMissing();
+        else document.addEventListener('DOMContentLoaded', showMissing, { once: true });
         return;
     }
     // 列表参数仅页面可知，记录其发出的请求
