@@ -5297,7 +5297,7 @@
         },
         // 文件信息与通行证一次取回
         async _resource(ref, ap) {
-            let url = 'https://urlapi2.ctfile.com/api/v2/resource?kind=file&id=' + encodeURIComponent(ref.id)
+            let url = 'https://api2.ctfile.com/url/resource?kind=file&id=' + encodeURIComponent(ref.id)
                 + '&folder_id=0&fk=&passcode=' + encodeURIComponent(ref.pass) + '&type_id=0'
                 + (ap ? '&access_pass=' + encodeURIComponent(ap) : '');
             let res = await base.get(url);
@@ -5336,9 +5336,8 @@
         },
         async _listing(ref) {
             let rows = [];
-            let ap = this._localPass('access-pass', ref.id);
             for (let page = 0; page < 5; page++) {
-                let res = await base.get('https://urlapi.ctfile.com/api/v2/listing?kind=dir&id=' + encodeURIComponent(ref.id) + '&folder_id=0&fk=&passcode=' + encodeURIComponent(ref.pass) + '&type_id=0&start=' + rows.length + '&length=200' + (ap ? '&access_pass=' + encodeURIComponent(ap) : ''));
+                let res = await base.get('https://api.ctfile.com/url/listing?kind=dir&id=' + encodeURIComponent(ref.id) + '&folder_id=0&fk=&passcode=' + encodeURIComponent(ref.pass) + '&type_id=0&start=' + rows.length + '&length=200&search=');
                 if (res && res.code && res.code !== 200) throw new Error(res.msg || ('城通返回 ' + res.code));
                 let d = res && res.data;
                 let batch = (d && d.rows) || [];
@@ -5349,10 +5348,10 @@
         },
         // 后台直接发送缺少 Origin 会被拒绝，改为在页面内发送
         async _linkOf(context, verifycode, original) {
-            let body = { context: context, mb: 0, app: 0, verifycode: String(verifycode || ''), original_file: original };
+            let body = { context: context, app: false, verifycode: String(verifycode || ''), original_file: original, carrier: 0 };
             let pw = (typeof unsafeWindow !== 'undefined' && unsafeWindow) ? unsafeWindow : window;
             if (!pw || typeof pw.fetch !== 'function') throw new Error('读不到页面环境，刷新页面后重试');
-            let r = await pw.fetch('https://urlapi.ctfile.com/api/v2/download', {
+            let r = await pw.fetch('https://api.ctfile.com/url/download', {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
                 credentials: 'include',
