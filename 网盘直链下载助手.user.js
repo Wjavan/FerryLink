@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name              FerryLink
 // @namespace         https://github.com/Wjavan/FerryLink
-// @version           1.7.4
+// @version           1.7.5
 // @author            Wjavan
 // @description       支持百度/阿里/天翼/迅雷/夸克/移动/城通/光鸭网盘直链下载。支持 HTTP/JSON-RPC/cURL，推送至 IDM/XDM/XDown/Aria2/BitComet/MDM/Motrix/终端。基于油小猴(youxiaohou.com)的网盘直链下载助手修改。
 // @copyright         © 2026 Wjavan
@@ -424,6 +424,12 @@
                 || /^172\.(1[6-9]|2[0-9]|3[01])\.\d{1,3}\.\d{1,3}$/.test(host)
                 || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$/.test(host);
         },
+        validRemoteHost(domain) {
+            const d = String(domain || '').trim();
+            // 远程地址仅允许包含协议和主机
+            if (!/^https?:\/\/(?:\[[0-9A-Fa-f:.]+\]|[^\s:/?#@\\]+)$/i.test(d)) return false;
+            try { return !!new URL(d).hostname; } catch (e) { return false; }
+        },
         // 端口与路径须单独校验，否则 `@` 会将 host 替换为其他地址
         localPartError(port, path) {
             const pn = String(port == null ? '' : port);                 // 不 trim：带空格拼进去就是坏 URL
@@ -506,8 +512,11 @@
                 token: base.getValue('setting_rpc_token'),
                 dir: base.getValue('setting_rpc_dir'),
             };
-            if (!base.validRpcDomain(rpc.domain)) {
-                base.panelNotice('RPC主机无效，仅允许本机或内网地址（如 http://127.0.0.1）', 'error');
+            const remote = base.getValue('setting_rpc_remote');
+            if (!base.validRpcDomain(rpc.domain) && !(remote && base.validRemoteHost(rpc.domain))) {
+                base.panelNotice(remote
+                    ? 'RPC主机无效，远程地址需带 http 或 https 协议且只填到域名或 IP'
+                    : 'RPC主机无效，仅允许本机或内网地址（如 http://127.0.0.1）', 'error');
                 return null;
             }
             const partErr = base.localPartError(rpc.port, rpc.path);
@@ -725,8 +734,8 @@
             }
             return compFiber.stateNode || compFiber;
         },
-        rpcDefaults: { domain: 'http://localhost', port: '16800', path: '/jsonrpc', token: '', dir: '' },
-        bcDefaults: { domain: 'http://localhost', port: '8080', path: '/panel/task_add_httpftp_result', user: '', pass: '', dir: '' },
+        rpcDefaults: { domain: 'http://localhost', port: '16800', path: '/jsonrpc', token: '', dir: '', remote: false },
+        bcDefaults: { domain: 'http://localhost', port: '8080', path: '/panel/task_add_httpftp_result', user: '', pass: '', dir: '', remote: false },
         initDefaultConfig() {
             let value = [
                 { name: 'setting_rpc_domain', value: base.rpcDefaults.domain },
@@ -734,12 +743,14 @@
                 { name: 'setting_rpc_path', value: base.rpcDefaults.path },
                 { name: 'setting_rpc_token', value: base.rpcDefaults.token },
                 { name: 'setting_rpc_dir', value: base.rpcDefaults.dir },
+                { name: 'setting_rpc_remote', value: base.rpcDefaults.remote },
                 { name: 'setting_bitcomet_domain', value: base.bcDefaults.domain },
                 { name: 'setting_bitcomet_port', value: base.bcDefaults.port },
                 { name: 'setting_bitcomet_path', value: base.bcDefaults.path },
                 { name: 'setting_bitcomet_user', value: base.bcDefaults.user },
                 { name: 'setting_bitcomet_pass', value: base.bcDefaults.pass },
                 { name: 'setting_bitcomet_dir', value: base.bcDefaults.dir },
+                { name: 'setting_bitcomet_remote', value: base.bcDefaults.remote },
             ];
             value.forEach((v) => {
                 base.getValue(v.name) === undefined && base.setValue(v.name, v.value);
@@ -826,6 +837,7 @@
                 <label class="fl-setting-label"><div class="fl-label">RPC路径</div><input type="text" placeholder="路径，默认为/jsonrpc" class="fl-input listener-path" value="${base.esc(base.getValue('setting_rpc_path'))}"></label>
                 <label class="fl-setting-label"><div class="fl-label">RPC密钥</div><input type="password" autocomplete="off" placeholder="无密钥无需填写" class="fl-input listener-token" value="${base.esc(base.getValue('setting_rpc_token'))}"></label>
                 <label class="fl-setting-label"><div class="fl-label">保存路径</div><input type="text" placeholder="留空则使用下载器默认目录；Windows 请填完整路径，如 C:\\Downloads" class="fl-input listener-dir" value="${base.esc(base.getValue('setting_rpc_dir'))}"></label>
+                <label class="fl-remote-setting" title="启用后允许配置公网 RPC 地址。地址须填写带 http:// 或 https:// 的域名或 IP；端口和路径分别填写。使用 HTTP 时，访问密钥及部分网盘的登录 Cookie 将以明文传输。"><input type="checkbox" class="listener-remote" ${base.getValue('setting_rpc_remote') ? 'checked' : ''}><span class="fl-remote-switch" aria-hidden="true"></span><span class="fl-remote-label">允许远程访问</span></label>
                 <div class="fl-setting-actions"><button type="button" class="fl-dl-btn fl-dl-btn-secondary listener-reset-rpc">恢复默认</button><button type="button" class="fl-dl-btn fl-dl-btn-secondary listener-test-rpc">测试连接</button></div>
             </div>`;
             Swal.fire({
@@ -894,6 +906,7 @@
                 <label class="fl-setting-label"><div class="fl-label">服务器账号</div><input type="text" placeholder="远程下载服务的账号，无账号无需填写" class="fl-input listener-bc-user" value="${base.esc(user)}"></label>
                 <label class="fl-setting-label"><div class="fl-label">服务器密码</div><input type="password" placeholder="远程下载服务的密码，无密码无需填写" class="fl-input listener-bc-pass" value="${base.esc(pass)}"></label>
                 <label class="fl-setting-label"><div class="fl-label">保存路径</div><input type="text" placeholder="文件下载后保存路径，留空则使用 BitComet 默认目录" class="fl-input listener-bc-dir" value="${base.esc(dir)}"></label>
+                <label class="fl-remote-setting" title="启用后允许配置公网 BitComet 服务地址。地址须填写带 http:// 或 https:// 的域名或 IP；端口和路径分别填写。使用 HTTP 时，账号和密码将以明文传输。"><input type="checkbox" class="listener-bc-remote" ${base.getValue('setting_bitcomet_remote') ? 'checked' : ''}><span class="fl-remote-switch" aria-hidden="true"></span><span class="fl-remote-label">允许远程访问</span></label>
                 <div class="fl-setting-actions"><button type="button" class="fl-dl-btn fl-dl-btn-secondary listener-reset-bc">恢复默认</button><button type="button" class="fl-dl-btn fl-dl-btn-secondary listener-test-bc">测试连接</button></div>
             </div>`;
             Swal.fire({
@@ -956,6 +969,12 @@
             });
             doc.on('input', '.listener-dir', async (e) => {
                 base.setValue('setting_rpc_dir', e.target.value);
+            });
+            doc.on('change', '.listener-remote', async (e) => {
+                base.setValue('setting_rpc_remote', e.target.checked);
+            });
+            doc.on('change', '.listener-bc-remote', async (e) => {
+                base.setValue('setting_bitcomet_remote', e.target.checked);
             });
             doc.on('input', '.listener-idm-id', async (e) => {
                 const el = e.target, raw = el.value || '';
@@ -1039,14 +1058,18 @@
                 if (!window.confirm('将重置共用的 Aria 配置为默认值？当前自定义设置会被覆盖。')) return;
                 Object.entries(base.rpcDefaults).forEach(([field, value]) => {
                     base.setValue('setting_rpc_' + field, value);
-                    $('.listener-' + field).val(value);
+                    if (field === 'remote') $('.listener-remote').prop('checked', value);
+                    else $('.listener-' + field).val(value);
                 });
                 base.panelNotice('Aria 配置已恢复默认', 'success');
             });
             doc.on('click', '.listener-reset-bc', () => {
                 if (!window.confirm('将重置所有 BitComet 配置为默认值？当前自定义设置会被覆盖。')) return;
-                ['setting_bitcomet_domain', 'setting_bitcomet_port', 'setting_bitcomet_path', 'setting_bitcomet_user', 'setting_bitcomet_pass', 'setting_bitcomet_dir']
-                    .forEach(k => base.setValue(k, base.bcDefaults[k.slice('setting_bitcomet_'.length).toLowerCase()]));
+                Object.entries(base.bcDefaults).forEach(([field, value]) => {
+                    base.setValue('setting_bitcomet_' + field, value);
+                    if (field === 'remote') $('.listener-bc-remote').prop('checked', value);
+                    else $('.listener-bc-' + field).val(value);
+                });
                 base.panelNotice('BitComet 配置已恢复默认', 'success');
             });
         },
@@ -1065,7 +1088,13 @@
                 port = base.getValue('setting_rpc_port'),
                 path = base.getValue('setting_rpc_path'),
                 token = base.getValue('setting_rpc_token');
-            if (!base.validRpcDomain(domain)) { base.panelNotice('请先填写正确的 RPC 主机（仅允许本机或内网地址）', 'error'); return; }
+            const remote = base.getValue('setting_rpc_remote');
+            if (!base.validRpcDomain(domain) && !(remote && base.validRemoteHost(domain))) {
+                base.panelNotice(remote
+                    ? '请先填写正确的 RPC 主机，远程地址需带 http 或 https 协议且只填到域名或 IP'
+                    : '请先填写正确的 RPC 主机（仅允许本机或内网地址）', 'error');
+                return;
+            }
             const pErr = base.localPartError(port, path);
             if (pErr) { base.panelNotice('RPC ' + pErr, 'error'); return; }
             const url = `${domain}:${port}${path}`;
@@ -1097,7 +1126,13 @@
                 path = base.getValue('setting_bitcomet_path'),
                 user = base.getValue('setting_bitcomet_user'),
                 pass = base.getValue('setting_bitcomet_pass');
-            if (!base.validRpcDomain(domain)) { if (!silent) base.panelNotice('请先填写正确的服务器地址（仅允许本机或内网地址）', 'error'); return false; }
+            const remote = base.getValue('setting_bitcomet_remote');
+            if (!base.validRpcDomain(domain) && !(remote && base.validRemoteHost(domain))) {
+                if (!silent) base.panelNotice(remote
+                    ? '请先填写正确的服务器地址，远程地址需带 http 或 https 协议且只填到域名或 IP'
+                    : '请先填写正确的服务器地址（仅允许本机或内网地址）', 'error');
+                return false;
+            }
             const pErr = base.localPartError(port, path);
             if (pErr) { if (!silent) base.panelNotice('BitComet ' + pErr, 'error'); return false; }
             const url = domain + ':' + port + path;
@@ -2220,8 +2255,11 @@
                     const user = base.getValue('setting_bitcomet_user');
                     const pass = base.getValue('setting_bitcomet_pass');
                     const dir = base.getValue('setting_bitcomet_dir') || '';
-                    if (!base.validRpcDomain(domain)) {
-                        base.panelNotice('BitComet 服务器地址无效，仅允许本机或内网地址', 'error');
+                    const remote = base.getValue('setting_bitcomet_remote');
+                    if (!base.validRpcDomain(domain) && !(remote && base.validRemoteHost(domain))) {
+                        base.panelNotice(remote
+                            ? 'BitComet 服务器地址无效，远程地址需带 http 或 https 协议且只填到域名或 IP'
+                            : 'BitComet 服务器地址无效，仅允许本机或内网地址', 'error');
                         return 'fail';
                     }
                     const pErr = base.localPartError(port, path);
@@ -2523,6 +2561,9 @@
             .fl-setting-row { border-bottom-color: #343536; }
             .fl-setting-row-name { color: #e8eaed; }
             .fl-setting-row-sub, .fl-setting-tip-text, .fl-setting-help { color: #8b8e93; }
+            .fl-remote-setting { border-color: #3d5364; background: #202d36; }
+            .fl-remote-label { color: #e8eaed; }
+            .fl-remote-switch { background: #5b6068; }
             .fl-setting-row-click:hover { background: #2a2b2c; }
             .fl-setting-row-click::after { color: #8b8e93; }
             .fl-setting-row-click:hover::after { color: ${color}; }
@@ -2701,6 +2742,15 @@
             .fl-setting-help a { color: ${color}; text-decoration: none; font: inherit; vertical-align: baseline; }
             .fl-setting-help a:hover { text-decoration: underline; }
             .fl-setting-label { display: flex; align-items: center; justify-content: space-between; padding-top: 10px; }
+            .fl-remote-setting { position: relative; display: inline-flex; align-items: center; gap: 10px; margin-top: 14px; padding: 8px 11px 8px 9px; border: 1px solid #d8eafb; border-radius: 8px; background: #f6faff; cursor: help; transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease; }
+            .fl-remote-setting input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+            .fl-remote-switch { position: relative; width: 40px; height: 22px; border-radius: 999px; background: #b8bec8; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .08); transition: background-color 150ms ease, box-shadow 150ms ease; }
+            .fl-remote-switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .22); transition: transform 150ms ease; }
+            .fl-remote-setting input:checked + .fl-remote-switch { background: ${color}; }
+            .fl-remote-setting input:checked + .fl-remote-switch { box-shadow: 0 0 0 3px ${color}26; }
+            .fl-remote-setting input:checked + .fl-remote-switch::after { transform: translateX(18px); }
+            .fl-remote-setting input:focus-visible + .fl-remote-switch { outline: 2px solid ${color}; outline-offset: 3px; }
+            .fl-remote-label { font-size: 14px; font-weight: 600; color: #303133; cursor: pointer; }
             .fl-label { flex: 0 0 100px; text-align: left; }
             .fl-input { flex: 1; padding: 8px 10px; border: 1px solid #e6e8eb; border-radius: 6px; font-size: 14px; background: #fff; color: #303133; transition: border-color 180ms ease; }
             .fl-input:focus { outline: none; border-color: ${color}; }
