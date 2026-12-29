@@ -133,6 +133,7 @@
         { id: 'idm',      name: 'IDM'      },
         { id: 'xdm',      name: 'XDM'      },
         { id: 'aria2',    name: 'Aria2'    },
+        { id: 'fluxdown', name: 'FluxDown' },
         { id: 'motrix',   name: 'Motrix'   },
         { id: 'mdm',      name: 'MDM'      },
         { id: 'xdown',    name: 'XDown'    },
@@ -146,7 +147,7 @@
     //   idm    本地 HTTP API   IDM 内置接口 1001
     //   xdm    本地 HTTP API   XDM 本机接口
     //   transcode 转码        备用视频链路，直链不可用或过慢时可选
-    //   rpc    JSON-RPC        Aria2/MDM/Motrix 的 JSON-RPC 接口
+    //   rpc    JSON-RPC        Aria2/MDM/Motrix/FluxDown 的 JSON-RPC 接口
     //   curl   cURL            命令行
     //   aria2c Aria2c          命令行
     //   bc     BC              bc:// 调起本机客户端
@@ -161,6 +162,7 @@
         xdm:      [{ id: 'xdm',    name: '本地 HTTP API', group: 'api',  act: 'push' }],
         aria2:    [{ id: 'aria2c', name: 'Aria2c',         group: 'cli',  act: 'copy' },
                    { id: 'rpc',    name: 'JSON-RPC',      group: 'api',  act: 'push' }],
+        fluxdown:[{ id: 'rpc',    name: 'JSON-RPC',      group: 'api',  act: 'push' }],
         motrix:   [{ id: 'aria2c', name: 'Aria2c',         group: 'cli',  act: 'copy' },
                    { id: 'rpc',    name: 'JSON-RPC',      group: 'api',  act: 'push' }],
         xdown:    [{ id: 'http',   name: 'HTTP 直链',     group: 'link', act: 'copy', btn: '复制命令' }],
@@ -183,7 +185,7 @@
         transcode: '备用视频链路；直链不可用或过慢时可选',
         idm:    '通过 IDM 本地 HTTP 接口（127.0.0.1:1001）推送任务，需 IDM 已启动且浏览器扩展已注册 client',
         xdm:    '推送至 XDM 本机接口（127.0.0.1:8597），无需浏览器扩展，未运行时自动调起',
-        rpc:    '通过 Aria2/Motrix/MDM 的 JSON-RPC 接口推送任务，需已在客户端开启 RPC',
+        rpc:    '通过 Aria2/Motrix/MDM/FluxDown 的 JSON-RPC 接口推送任务，需已在客户端开启 RPC',
         curl:   '生成 curl 命令行，适合 Linux/macOS 终端',
         aria2c: '生成 aria2c 命令行，适合终端或脚本',
         bc:     '复制 bc:// 地址：粘贴到 BitComet「文件→打开 URL」或地址栏即可调起客户端下载；无需配置端口，需本机已安装 BitComet',
@@ -825,11 +827,14 @@
         showRPCSetting(fromSetting) {
             const dom = `<div>
                 <div class="fl-dl-intro fl-rpc-intro">
-                    <div>本页配置 Aria2 / Motrix / MDM 的 JSON-RPC 参数。</div>
+                    <div>本页配置 Aria2 / Motrix / MDM / FluxDown 的 JSON-RPC 参数。</div>
                     <div class="fl-rpc-ports">
-                        <span>默认端口：</span>
-                        <span>Aria2 / MDM <b>6800</b>；</span>
-                        <span>Motrix <b>16800</b></span>
+                        <div class="fl-rpc-port-heading">默认端口</div>
+                        <div class="fl-rpc-port-list">
+                            <div><span>Aria2 / MDM</span><b>6800</b></div>
+                            <div><span>Motrix</span><b>16800</b></div>
+                            <div><span>FluxDown</span><b>17800</b></div>
+                        </div>
                     </div>
                 </div>
                 <label class="fl-setting-label"><div class="fl-label">RPC主机</div><input type="text" placeholder="主机地址，需带上http(s)://" class="fl-input listener-domain" value="${base.esc(base.getValue('setting_rpc_domain'))}"></label>
@@ -2608,7 +2613,10 @@
             .fl-dl-empty svg { color: #5e6165; }
             .fl-dl-intro { background: #2a2b2c; border: 1px solid #343536; color: #a8abb0; }
             .fl-dl-intro b { color: #e8eaed; }
-            .fl-rpc-ports { border-top-color: #3f4041; }
+            .fl-rpc-port-heading { color: #8b8e93; }
+            .fl-rpc-port-list > div { border-bottom-color: #3f4041; }
+            .fl-rpc-port-list > div > span { color: #a8abb0; }
+            .fl-rpc-port-list b { color: #e8eaed; }
             .fl-dl-error { color: #e06c75; }
             .fl-cut-row { border-bottom-color: rgb(255 255 255 / 8%); }
             .fl-cut-size { color: #8b8e93; }
@@ -2775,9 +2783,13 @@
             .fl-dl-intro b { color: #303133; font-weight: 600; }
             .fl-dl-intro a { color: ${color}; }
             .fl-rpc-intro { text-align: left; }
-            .fl-rpc-ports { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 18px; margin-top: 8px; padding-top: 8px; border-top: 1px solid #dfe2e6; }
-            .fl-rpc-ports > span { white-space: nowrap; }
-            .fl-rpc-ports b { margin-left: 4px; font-size: 14px; font-variant-numeric: tabular-nums; }
+            .fl-rpc-ports { margin-top: 14px; }
+            .fl-rpc-port-heading { margin-bottom: 3px; color: #8a9099; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+            .fl-rpc-port-list { max-width: 340px; }
+            .fl-rpc-port-list > div { display: flex; align-items: baseline; justify-content: space-between; gap: 24px; padding: 7px 0; border-bottom: 1px solid #e5e8ec; }
+            .fl-rpc-port-list > div:last-child { border-bottom: 0; }
+            .fl-rpc-port-list > div > span { color: #626a75; }
+            .fl-rpc-port-list b { color: #252a31; font-size: 14px; font-variant-numeric: tabular-nums; }
             .fl-dl-help { font-size: 12.5px; color: #6b7078; margin-top: 10px; }
             /* 宿主页会重置裸链接的字号与字体，导致「帮助：」偏高，此处用 font: inherit 对齐 */
             .fl-dl-help a { color: ${color}; text-decoration: none; font: inherit; vertical-align: baseline; }
